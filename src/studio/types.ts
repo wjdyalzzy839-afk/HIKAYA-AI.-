@@ -11,6 +11,7 @@ export type StudioSectionId =
   | 'voice'
   | 'audio'
   | 'editing'
+  | 'subtitles'
   | 'qc'
   | 'export'
   | 'library'
@@ -24,6 +25,7 @@ export type AIErrorCategory =
   | 'invalid_key'
   | 'billing'
   | 'quota_exceeded'
+  | 'budget_exceeded'
   | 'network'
   | 'transient'
   | 'unknown';
@@ -44,7 +46,8 @@ export interface ManagedProviderSummary {
   displayName: string;
   enabled: boolean;
   configured: boolean;
-  keySource: 'vault' | 'env' | 'none';
+  keySource: 'vault' | 'memory_ephemeral' | 'env' | 'none';
+  ephemeralWarning?: string | null;
   maskedKey: string | null;
   selectedModel: string;
   availableModels: { id: string; label: string; tier: 'speed' | 'balanced' | 'quality' }[];
@@ -56,6 +59,44 @@ export interface ManagedProviderSummary {
   requestCount: number;
   successCount: number;
   failureCount: number;
+}
+
+export interface ProjectBudgetConfig {
+  maxEstimatedUsd: number;
+  warnAtRatio: number;
+  blockWhenExceeded: boolean;
+}
+
+export interface UsageLedgerEntry {
+  id: string;
+  timestamp: string;
+  provider: ManagedProviderId;
+  operation: 'text' | 'image' | 'voice' | 'test';
+  model: string;
+  projectId?: string;
+  episodeId?: string;
+  success: boolean;
+  estimatedUsd: number;
+  promptTokens?: number;
+  completionTokens?: number;
+}
+
+export interface UsageAggregateBucket {
+  geminiRequests: number;
+  openaiRequests: number;
+  imagesGenerated: number;
+  voiceRequests: number;
+  errorsCount: number;
+  estimatedUsd: number;
+}
+
+export interface UsageSummaryReport {
+  isEstimateOnly: true;
+  disclaimer: string;
+  totals: UsageAggregateBucket;
+  byProject: Record<string, UsageAggregateBucket>;
+  byEpisode: Record<string, UsageAggregateBucket>;
+  recentEntries: UsageLedgerEntry[];
 }
 
 export interface FailoverPrioritySettings {
@@ -149,6 +190,7 @@ export interface RenderedVideoArtifact {
   fileSizeBytes: number;
   hasAudioTrack: boolean;
   usesRealAiImages: boolean;
+  renderKind?: 'animatic' | 'neural';
   renderer: 'ffmpeg-animatic-v1';
   createdAt: string;
 }
@@ -246,6 +288,9 @@ export interface CharacterIdentityProfile {
   japaneseName: string;
   role: 'protagonist' | 'antagonist' | 'supporting' | 'mentor';
   narrativeAge: string;
+  speechDialect?: string;
+  introducedInEpisode?: number;
+  introducedInScene?: number;
   appearance: string;
   face: string;
   eyeColor: string;
@@ -295,6 +340,15 @@ export interface VisemeFrame {
   emotion: string;
 }
 
+export interface DubbedAudioTrack {
+  language: 'ar' | 'en' | 'ja';
+  audioBase64: string;
+  mimeType: string;
+  providerUsed: ManagedProviderId;
+  modelUsed: string;
+  createdAt: string;
+}
+
 export interface DialogueLine {
   id: string;
   characterId: string;
@@ -305,8 +359,11 @@ export interface DialogueLine {
   englishSubtitle: string;
   emotion: 'neutral' | 'angry' | 'sad' | 'happy' | 'fear' | 'whisper' | 'shout';
   durationSec: number;
+  startSecOffset?: number;
+  subtitlesApproved?: boolean;
   audioBase64?: string;
   audioMimeType?: string;
+  dubbedTracks?: DubbedAudioTrack[];
   visemes: VisemeFrame[];
 }
 
@@ -336,6 +393,7 @@ export interface Scene {
   timeOfDay: 'dawn' | 'day' | 'dusk' | 'night';
   summary: string;
   presentCharacterIds: string[];
+  authorizedOutfitChanges?: string[];
   requiredKnowledgeFacts: string[];
   revealedFacts: string[];
   sfx: string[];
@@ -366,7 +424,10 @@ export interface ContinuityIssue {
     | 'timeline_conflict'
     | 'character_identity'
     | 'location_mismatch'
-    | 'historical_fact';
+    | 'historical_fact'
+    | 'duplicate_scene'
+    | 'premature_appearance'
+    | 'outfit_drift';
   sceneId?: string;
   characterId?: string;
   message: string;
@@ -387,9 +448,13 @@ export interface ContinuityDatabase {
   storyFacts: { id: string; fact: string; verifiedByHikaya: boolean }[];
 }
 
+export type QCCheckStatus = 'PASS' | 'FAIL' | 'WARNING';
+
 export interface QCCheckItem {
   code: string;
   label: string;
+  status: QCCheckStatus;
+  critical?: boolean;
   passed: boolean;
   score: number;
   details: string;
@@ -401,6 +466,8 @@ export interface QCReport {
   generatedAt: string;
   overallScore: number;
   approved: boolean;
+  criticalFailureCount: number;
+  warningCount: number;
   checks: QCCheckItem[];
   scenesNeedingRepair: string[];
 }
@@ -411,6 +478,8 @@ export interface Episode {
   episodeNumber: number;
   title: string;
   synopsis: string;
+  subtitlesApproved?: boolean;
+  rtlSubtitles?: boolean;
   scenes: Scene[];
   qcReport?: QCReport;
   renderedVideos?: RenderedVideoArtifact[];
@@ -428,6 +497,39 @@ export interface ProductionJob {
   updatedAt: string;
 }
 
+export interface VisualAssetRecord {
+  id: string;
+  targetType: 'character' | 'location' | 'shot';
+  targetId: string;
+  episodeId?: string;
+  sceneId?: string;
+  fileName: string;
+  imageUrl: string;
+  mimeType: string;
+  sha256: string;
+  fileSizeBytes: number;
+  providerUsed: ManagedProviderId;
+  modelUsed: string;
+  prompt: string;
+  approved: boolean;
+  createdAt: string;
+}
+
+export interface ProjectVersionSnapshot {
+  id: string;
+  label: string;
+  createdAt: string;
+  summary: string;
+  projectJsonSnapshot: string;
+}
+
+export interface ProjectRevisionEntry {
+  id: string;
+  timestamp: string;
+  action: string;
+  details: string;
+}
+
 export interface AnimeProject {
   id: string;
   version: string;
@@ -442,8 +544,20 @@ export interface AnimeProject {
   characters: CharacterIdentityProfile[];
   continuity: ContinuityDatabase;
   episodes: Episode[];
+  visualAssets?: VisualAssetRecord[];
+  snapshots?: ProjectVersionSnapshot[];
+  revisions?: ProjectRevisionEntry[];
+  budgetConfig?: ProjectBudgetConfig;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface ProjectBackupEnvelope {
+  format: 'HIKAYA-PROJECT-BACKUP-V1';
+  exportedAt: string;
+  secretsExcluded: true;
+  sha256: string;
+  project: AnimeProject;
 }
 
 export interface AuditModuleInfo {

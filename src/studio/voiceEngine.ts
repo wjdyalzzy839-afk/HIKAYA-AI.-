@@ -1,8 +1,13 @@
 import { getEnvConfig } from './envConfig.ts';
-import { classifyGeminiError, getGeminiClient, isGeminiConfigured } from './geminiClient.ts';
+import {
+  classifyGeminiError,
+  getGeminiClient,
+  isGeminiConfigured,
+  withRetry,
+} from './geminiClient.ts';
 import { classifyOpenAIError, getOpenAIClient, isOpenAIConfigured } from './openaiClient.ts';
 import { providerVault } from './providerVault.ts';
-import type { DialogueLine, Episode, ManagedProviderId } from './types.ts';
+import type { DialogueLine, DubbedAudioTrack, Episode, ManagedProviderId } from './types.ts';
 
 export type SpeechLanguage = 'ja' | 'ar' | 'en';
 
@@ -42,6 +47,17 @@ const GEMINI_TO_OPENAI_VOICE: Record<
   Zephyr: 'shimmer',
 };
 
+function validateAudioPayload(base64Data: string, mimeType: string): void {
+  const buf = Buffer.from(base64Data, 'base64');
+  if (buf.length < 256) {
+    throw new Error('بيانات الصوت المستلمة غير صالحة أو قصيرة جداً.');
+  }
+  const head = buf.subarray(0, 12).toString('ascii');
+  if (mimeType.includes('wav') && !head.startsWith('RIFF') && buf.length < 1024) {
+    throw new Error('ملف WAV المستلم تالف أو فارغ.');
+  }
+}
+
 async function synthesizeViaGemini(
   text: string,
   voiceName: 'Puck' | 'Charon' | 'Kore' | 'Fenrir' | 'Zephyr',
@@ -52,37 +68,43 @@ async function synthesizeViaGemini(
   const cfg = getEnvConfig();
   const style = `${LANG_LABEL_MAP[language]} — ${EMOTION_STYLE_MAP[emotion] ?? EMOTION_STYLE_MAP.neutral}`;
 
-  const response = await ai.models.generateContent({
-    model: cfg.geminiTtsModel,
-    contents: [
-      {
-        role: 'user',
-        parts: [
+  const response = await withRetry(
+    () =>
+      ai.models.generateContent({
+        model: cfg.geminiTtsModel,
+        contents: [
           {
-            text,
-            speechMetadata: { style },
+            role: 'user',
+            parts: [
+              {
+                text,
+                speechMetadata: { style },
+              },
+            ],
           },
         ],
-      },
-    ],
-    config: {
-      responseModalities: ['AUDIO'],
-      speechConfig: {
-        voiceConfig: {
-          prebuiltVoiceConfig: { voiceName },
+        config: {
+          responseModalities: ['AUDIO'],
+          speechConfig: {
+            voiceConfig: {
+              prebuiltVoiceConfig: { voiceName },
+            },
+          },
         },
-      },
-    },
-  });
+      }),
+    2,
+  );
 
   const inline = response.candidates?.[0]?.content?.parts?.[0]?.inlineData;
   if (!inline?.data) {
     throw new Error('لم يُرجع نموذج Gemini TTS بيانات صوتية صالحة.');
   }
+  const mimeType = inline.mimeType || 'audio/wav';
+  validateAudioPayload(inline.data, mimeType);
 
   return {
     audioBase64: inline.data,
-    mimeType: inline.mimeType || 'audio/wav',
+    mimeType,
     modelUsed: cfg.geminiTtsModel,
   };
 }
@@ -93,17 +115,19 @@ async function synthesizeViaOpenAI(
 ): Promise<{ audioBase64: string; mimeType: string; modelUsed: string }> {
   const client = getOpenAIClient();
   const mappedVoice = GEMINI_TO_OPENAI_VOICE[voiceName] ?? 'alloy';
-  const mp3Response = await client.audio.speech.create({
-    model: 'tts-1',
-    voice: mappedVoice,
-    input: text,
-    response_format: 'wav',
-  });
-  const arrayBuffer = await mp3Response.arrayBuffer();
+  const wavResponse = await withRetry(
+    () =>
+      client.audio.speech.create({
+        model: 'tts-1',
+        voice: mappedVoice,
+        input: text,
+        response_format: 'wav',
+      }),
+    2,
+  );
+  const arrayBuffer = await wavResponse.arrayBuffer();
   const base64 = Buffer.from(arrayBuffer).toString('base64');
-  if (!base64) {
-    throw new Error('لم يُرجع OpenAI TTS بيانات صوتية صالحة.');
-  }
+  validateAudioPayload(base64, 'audio/wav');
   return {
     audioBase64: base64,
     mimeType: 'audio/wav',
@@ -117,6 +141,8 @@ export async function synthesizeDialogueVoice(options: {
   emotion: string;
   language?: SpeechLanguage;
   preferredProvider?: 'auto' | ManagedProviderId;
+  projectId?: string;
+  episodeId?: string;
 }): Promise<SynthesizedSpeechResult> {
   const language: SpeechLanguage = options.language ?? 'ja';
   const priority = providerVault.getPrioritySettings();
@@ -147,6 +173,14 @@ export async function synthesizeDialogueVoice(options: {
           ? await synthesizeViaGemini(options.text, options.voiceName, options.emotion, language)
           : await synthesizeViaOpenAI(options.text, options.voiceName);
       providerVault.recordAttemptOutcome(pid, { ok: true });
+      providerVault.recordUsageEvent({
+        provider: pid,
+        operation: 'voice',
+        model: res.modelUsed,
+        projectId: options.projectId,
+        episodeId: options.episodeId,
+        success: true,
+      });
       return {
         ...res,
         providerUsed: pid,
@@ -160,6 +194,14 @@ export async function synthesizeDialogueVoice(options: {
         errorCategory: classified.category,
         errorMessage: classified.message,
       });
+      providerVault.recordUsageEvent({
+        provider: pid,
+        operation: 'voice',
+        model: pid === 'gemini' ? getEnvConfig().geminiTtsModel : 'tts-1',
+        projectId: options.projectId,
+        episodeId: options.episodeId,
+        success: false,
+      });
       errors.push(`${pid}: ${classified.message}`);
     }
   }
@@ -169,6 +211,47 @@ export async function synthesizeDialogueVoice(options: {
       ? `تعذر توليد الصوت عبر مزودي TTS المتاحين: ${errors.join(' | ')}`
       : 'يرجى إضافة مفتاح Google Gemini أو OpenAI ChatGPT وتفعيل المزود لتوليد الصوت.',
   );
+}
+
+export async function dubDialoguePreservingOriginal(options: {
+  dialogue: DialogueLine;
+  targetLanguage: SpeechLanguage;
+  voiceName: 'Puck' | 'Charon' | 'Kore' | 'Fenrir' | 'Zephyr';
+  preferredProvider?: 'auto' | ManagedProviderId;
+  projectId?: string;
+  episodeId?: string;
+}): Promise<DubbedAudioTrack> {
+  const { dialogue, targetLanguage } = options;
+  const textToSpeak =
+    targetLanguage === 'ar'
+      ? dialogue.arabicSubtitle || dialogue.japaneseText
+      : targetLanguage === 'en'
+        ? dialogue.englishSubtitle || dialogue.japaneseText
+        : dialogue.japaneseText;
+
+  const res = await synthesizeDialogueVoice({
+    text: textToSpeak,
+    voiceName: options.voiceName,
+    emotion: dialogue.emotion,
+    language: targetLanguage,
+    preferredProvider: options.preferredProvider,
+    projectId: options.projectId,
+    episodeId: options.episodeId,
+  });
+
+  const track: DubbedAudioTrack = {
+    language: targetLanguage,
+    audioBase64: res.audioBase64,
+    mimeType: res.mimeType,
+    providerUsed: res.providerUsed,
+    modelUsed: res.modelUsed,
+    createdAt: new Date().toISOString(),
+  };
+
+  // Strictly preserve original dialogue.audioBase64 while storing dubbed version in dubbedTracks
+  const existing = (dialogue.dubbedTracks ?? []).filter((t) => t.language !== targetLanguage);
+  dialogue.dubbedTracks = [...existing, track];
+  return track;
 }
 
 // Backward-compatible wrapper preserving existing signature
@@ -198,11 +281,13 @@ export function buildEpisodeSubtitlesSRT(
   episode: Episode,
   language: 'ar' | 'en' | 'ja',
   sceneIdFilter?: string,
+  options?: { rtlArabic?: boolean },
 ): string {
   const lines: string[] = [];
   let index = 1;
   let cursorSec = 0;
 
+  const useRtl = options?.rtlArabic ?? episode.rtlSubtitles ?? true;
   const targetScenes = sceneIdFilter
     ? episode.scenes.filter((s) => s.id === sceneIdFilter)
     : episode.scenes;
@@ -215,20 +300,25 @@ export function buildEpisodeSubtitlesSRT(
 
     let lineCursor = cursorSec;
     for (const d of scene.dialogues as DialogueLine[]) {
-      const start = lineCursor;
-      const end = lineCursor + Math.max(1, d.durationSec);
-      const text =
+      const start =
+        typeof d.startSecOffset === 'number' && d.startSecOffset >= 0
+          ? cursorSec + d.startSecOffset
+          : lineCursor;
+      const end = start + Math.max(1, d.durationSec);
+      const rawLine =
         language === 'ar'
           ? `${d.characterName}: ${d.arabicSubtitle}`
           : language === 'en'
             ? `${d.characterName}: ${d.englishSubtitle}`
             : `${d.characterName}: ${d.japaneseText}`;
 
+      const text = language === 'ar' && useRtl ? `\u202B${rawLine}\u202C` : rawLine;
+
       lines.push(
         `${index}\n${formatSrtTimestamp(start)} --> ${formatSrtTimestamp(end)}\n${text}\n`,
       );
       index += 1;
-      lineCursor = end;
+      lineCursor = Math.max(lineCursor, end);
     }
 
     cursorSec += Math.max(sceneDuration, lineCursor - cursorSec);

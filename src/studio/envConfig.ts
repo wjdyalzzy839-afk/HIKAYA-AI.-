@@ -28,11 +28,34 @@ export interface SafeEnvStatus {
   geminiConfigured: boolean;
   openaiConfigured: boolean;
   internalSecretSource: 'env' | 'ephemeral_memory';
+  vaultKeyPersistent: boolean;
   geminiTextModel: string;
   geminiTtsModel: string;
   openaiModel: string;
   openaiBaseUrl: string;
   defaultProvider: DefaultAIProviderMode;
+}
+
+export function validateProductionVaultKey(): { valid: boolean; reason?: string } {
+  const nodeEnv = process.env.NODE_ENV?.trim() || 'development';
+  const vaultKey = process.env.HIKAYA_VAULT_KEY?.trim() || '';
+  if (nodeEnv === 'production') {
+    if (!vaultKey) {
+      return {
+        valid: false,
+        reason:
+          'متغير HIKAYA_VAULT_KEY مطلوب في بيئة الإنتاج (NODE_ENV=production) لتشفير مفاتيح الذكاء الاصطناعي بشكل ثابت. أوقف الخادم لأن المفتاح غير مضبوط.',
+      };
+    }
+    if (vaultKey.length < 32) {
+      return {
+        valid: false,
+        reason:
+          'قيمة HIKAYA_VAULT_KEY غير صالحة في بيئة الإنتاج: يجب أن يكون طول المفتاح 32 حرفاً على الأقل.',
+      };
+    }
+  }
+  return { valid: true };
 }
 
 export function getEnvConfig() {
@@ -53,14 +76,12 @@ export function getEnvConfig() {
   const defaultProvider: DefaultAIProviderMode =
     rawDefault === 'gemini' || rawDefault === 'openai' ? rawDefault : 'auto';
 
-  const appSessionSecret =
-    process.env.HIKAYA_VAULT_KEY?.trim() ||
-    process.env.APP_SESSION_SECRET?.trim() ||
-    RUNTIME_SESSION_SECRET;
+  const vaultKeyEnv = process.env.HIKAYA_VAULT_KEY?.trim() || '';
+  const legacySessionSecret = process.env.APP_SESSION_SECRET?.trim() || '';
+  const appSessionSecret = vaultKeyEnv || legacySessionSecret || RUNTIME_SESSION_SECRET;
+  const vaultKeyPersistent = vaultKeyEnv.length >= 16;
   const internalSecretSource: 'env' | 'ephemeral_memory' =
-    process.env.HIKAYA_VAULT_KEY?.trim() || process.env.APP_SESSION_SECRET?.trim()
-      ? 'env'
-      : 'ephemeral_memory';
+    vaultKeyEnv || legacySessionSecret ? 'env' : 'ephemeral_memory';
 
   return {
     port,
@@ -75,6 +96,7 @@ export function getEnvConfig() {
     defaultProvider,
     appSessionSecret,
     internalSecretSource,
+    vaultKeyPersistent,
   };
 }
 
@@ -87,6 +109,7 @@ export function getSafeEnvStatus(): SafeEnvStatus {
     geminiConfigured: cfg.geminiApiKey.length > 0,
     openaiConfigured: cfg.openaiApiKey.length > 0,
     internalSecretSource: cfg.internalSecretSource,
+    vaultKeyPersistent: cfg.vaultKeyPersistent,
     geminiTextModel: cfg.geminiTextModel,
     geminiTtsModel: cfg.geminiTtsModel,
     openaiModel: cfg.openaiModel,

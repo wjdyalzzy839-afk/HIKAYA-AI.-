@@ -18,10 +18,14 @@ import {
   type AITaskType,
 } from './src/studio/aiRouter.ts';
 import { ContinuityEngine } from './src/studio/continuityEngine.ts';
-import { getEnvConfig, getSafeEnvStatus } from './src/studio/envConfig.ts';
+import { getEnvConfig, getSafeEnvStatus, validateProductionVaultKey } from './src/studio/envConfig.ts';
 import { createProjectBundleZip } from './src/studio/exportEngine.ts';
 import { isGeminiConfigured } from './src/studio/geminiClient.ts';
-import { GENERATED_IMAGES_DIR, generateStudioImageAsset } from './src/studio/imageEngine.ts';
+import {
+  approveVisualAsset,
+  GENERATED_IMAGES_DIR,
+  generateStudioImageAsset,
+} from './src/studio/imageEngine.ts';
 import { generateVisemeTimeline } from './src/studio/lipSyncEngine.ts';
 import { isOpenAIConfigured } from './src/studio/openaiClient.ts';
 import { executeResumableAnimePipeline } from './src/studio/pipelineOrchestrator.ts';
@@ -30,13 +34,29 @@ import { AIProviderManager } from './src/studio/providerManager.ts';
 import { providerVault } from './src/studio/providerVault.ts';
 import { QualityControlEngine } from './src/studio/qcEngine.ts';
 import {
+  assertSafeFileWithinDir,
+  createRateLimiter,
+  createRequireAdminMiddleware,
+  extractBearerToken,
+  StudioAdminAuthManager,
+  verifyTrustedOrigin,
+} from './src/studio/securityMiddleware.ts';
+import {
   generateEpisodeWithGemini,
   generateSeriesFromPremise,
   repairSceneWithGemini,
 } from './src/studio/storyEngine.ts';
 import type { AnimeProject, ManagedProviderId } from './src/studio/types.ts';
-import { GENERATED_VIDEOS_DIR, renderAnimeVideoMP4 } from './src/studio/videoEngine.ts';
-import { buildEpisodeSubtitlesSRT, synthesizeDialogueVoice } from './src/studio/voiceEngine.ts';
+import {
+  checkVideoCapabilities,
+  GENERATED_VIDEOS_DIR,
+  renderAnimeVideoMP4,
+} from './src/studio/videoEngine.ts';
+import {
+  buildEpisodeSubtitlesSRT,
+  dubDialoguePreservingOriginal,
+  synthesizeDialogueVoice,
+} from './src/studio/voiceEngine.ts';
 
 const envConfig = getEnvConfig();
 const PORT = envConfig.port;
@@ -73,8 +93,81 @@ function getTrainingCorpusLines(): string[] {
 }
 
 async function startServer(): Promise<void> {
+  const prodVaultCheck = validateProductionVaultKey();
+  if (!prodVaultCheck.valid) {
+    console.error(`[SECURITY ERROR] ${prodVaultCheck.reason}`);
+    process.exit(1);
+  }
+
+  const adminAuth = new StudioAdminAuthManager();
+  const requireProviderAdmin = createRequireAdminMiddleware(adminAuth);
+  const authLimiter = createRateLimiter({ windowMs: 60_000, maxRequests: 25 });
+  const providerAdminLimiter = createRateLimiter({ windowMs: 60_000, maxRequests: 45 });
+  const aiExecutionLimiter = createRateLimiter({ windowMs: 60_000, maxRequests: 80 });
+
   const app = express();
-  app.use(express.json({ limit: '15mb' }));
+  app.use(express.json({ limit: '25mb' }));
+  app.use('/api', verifyTrustedOrigin);
+
+  // Admin session auth routes (Bearer token stored cleanly in frontend React memory only)
+  app.get('/api/auth/status', (req, res) => {
+    const token = extractBearerToken(req);
+    const verified = token ? adminAuth.verifyToken(token) : { valid: false };
+    res.json({
+      isAdminConfigured: adminAuth.isAdminConfigured(),
+      authMode: adminAuth.getAuthMode(),
+      authenticated: verified.valid,
+    });
+  });
+
+  app.post('/api/auth/claim', authLimiter, (req, res) => {
+    try {
+      const passcode = String(req.body?.passcode ?? '');
+      const token = adminAuth.claimFirstAdmin(passcode);
+      res.status(201).json({
+        token,
+        authenticated: true,
+        authMode: adminAuth.getAuthMode(),
+      });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'تعذر تعيين كلمة مرور المسؤول.' });
+    }
+  });
+
+  app.post('/api/auth/login', authLimiter, (req, res) => {
+    try {
+      const passcode = String(req.body?.passcode ?? '');
+      const token = adminAuth.verifyAndIssueToken(passcode);
+      res.json({
+        token,
+        authenticated: true,
+        authMode: adminAuth.getAuthMode(),
+      });
+    } catch (err: any) {
+      res.status(401).json({ error: err?.message || 'كلمة مرور المسؤول غير صحيحة.' });
+    }
+  });
+
+  app.post('/api/auth/logout', (req, res) => {
+    const token = extractBearerToken(req);
+    if (token) adminAuth.revokeToken(token);
+    res.json({ authenticated: false });
+  });
+
+  app.get('/api/video/capabilities', (_req, res) => {
+    res.json(checkVideoCapabilities());
+  });
+
+  app.get('/api/usage/summary', (_req, res) => {
+    const summary = providerVault.getUsageSummary();
+    const projectBudgets = Object.fromEntries(
+      projectStore.listProjects().map((p) => [
+        p.id,
+        providerVault.checkProjectBudget(p.id, p.budgetConfig),
+      ]),
+    );
+    res.json({ ...summary, projectBudgets });
+  });
 
   // Health, Environment Status & Audit (never exposes secret values)
   app.get('/api/health', (_req, res) => {
@@ -109,9 +202,19 @@ async function startServer(): Promise<void> {
     'chat',
   ]);
 
-  app.post('/api/ai/run', async (req, res) => {
-    const { provider, task, prompt, data, systemInstruction, idempotencyKey, allowFailover } =
-      req.body ?? {};
+  app.post('/api/ai/run', aiExecutionLimiter, async (req, res) => {
+    const {
+      provider,
+      task,
+      prompt,
+      data,
+      systemInstruction,
+      idempotencyKey,
+      allowFailover,
+      projectId,
+      episodeId,
+      allowOverBudget,
+    } = req.body ?? {};
     if (typeof prompt !== 'string' || !prompt.trim()) {
       res.status(400).json({ error: 'يرجى إدخال النص أو الطلب المطلوب معالجته.' });
       return;
@@ -123,12 +226,17 @@ async function startServer(): Promise<void> {
         ? provider
         : 'auto';
 
+    const proj = typeof projectId === 'string' ? projectStore.getProject(projectId) : undefined;
     const result = await runMultiProviderWithFailover({
       provider: validProvider,
       task: validTask,
       prompt: prompt.trim(),
       data,
       systemInstruction: typeof systemInstruction === 'string' ? systemInstruction : undefined,
+      projectId: proj?.id,
+      episodeId: typeof episodeId === 'string' ? episodeId : undefined,
+      budgetConfig: proj?.budgetConfig,
+      allowOverBudget: Boolean(allowOverBudget),
       idempotencyKey: typeof idempotencyKey === 'string' ? idempotencyKey : undefined,
       allowFailover: typeof allowFailover === 'boolean' ? allowFailover : true,
     });
@@ -198,70 +306,92 @@ async function startServer(): Promise<void> {
     });
   });
 
-  app.put('/api/providers/management/:providerId/key', (req, res) => {
-    const { providerId } = req.params;
-    if (!validManagedId(providerId)) {
-      res.status(400).json({ error: 'معرّف المزود غير صالح.' });
-      return;
-    }
-    const apiKey = typeof req.body?.apiKey === 'string' ? req.body.apiKey.trim() : '';
-    if (!apiKey) {
-      res.status(400).json({ error: 'يرجى إدخال مفتاح API صالح.' });
-      return;
-    }
-    try {
-      const summary = providerVault.setProviderKey(providerId, apiKey);
+  app.put(
+    '/api/providers/management/:providerId/key',
+    providerAdminLimiter,
+    requireProviderAdmin,
+    (req, res) => {
+      const providerId = String(req.params.providerId);
+      if (!validManagedId(providerId)) {
+        res.status(400).json({ error: 'معرّف المزود غير صالح.' });
+        return;
+      }
+      const apiKey = typeof req.body?.apiKey === 'string' ? req.body.apiKey.trim() : '';
+      if (!apiKey) {
+        res.status(400).json({ error: 'يرجى إدخال مفتاح API صالح.' });
+        return;
+      }
+      try {
+        const summary = providerVault.setProviderKey(providerId, apiKey, {
+          requirePersistent: Boolean(req.body?.requirePersistent),
+        });
+        res.json({ provider: summary });
+      } catch (err: any) {
+        res.status(400).json({ error: err?.message || 'تعذر حفظ المفتاح.' });
+      }
+    },
+  );
+
+  app.delete(
+    '/api/providers/management/:providerId/key',
+    providerAdminLimiter,
+    requireProviderAdmin,
+    (req, res) => {
+      const providerId = String(req.params.providerId);
+      if (!validManagedId(providerId)) {
+        res.status(400).json({ error: 'معرّف المزود غير صالح.' });
+        return;
+      }
+      const summary = providerVault.deleteProviderKey(providerId);
       res.json({ provider: summary });
-    } catch (err: any) {
-      res.status(400).json({ error: err?.message || 'تعذر حفظ المفتاح.' });
-    }
-  });
+    },
+  );
 
-  app.delete('/api/providers/management/:providerId/key', (req, res) => {
-    const { providerId } = req.params;
-    if (!validManagedId(providerId)) {
-      res.status(400).json({ error: 'معرّف المزود غير صالح.' });
-      return;
-    }
-    const summary = providerVault.deleteProviderKey(providerId);
-    res.json({ provider: summary });
-  });
+  app.patch(
+    '/api/providers/management/:providerId',
+    providerAdminLimiter,
+    requireProviderAdmin,
+    (req, res) => {
+      const providerId = String(req.params.providerId);
+      if (!validManagedId(providerId)) {
+        res.status(400).json({ error: 'معرّف المزود غير صالح.' });
+        return;
+      }
+      const summary = providerVault.updateProviderConfig(providerId, {
+        enabled: typeof req.body?.enabled === 'boolean' ? req.body.enabled : undefined,
+        selectedModel:
+          typeof req.body?.selectedModel === 'string' ? req.body.selectedModel : undefined,
+      });
+      res.json({ provider: summary });
+    },
+  );
 
-  app.patch('/api/providers/management/:providerId', (req, res) => {
-    const { providerId } = req.params;
-    if (!validManagedId(providerId)) {
-      res.status(400).json({ error: 'معرّف المزود غير صالح.' });
-      return;
-    }
-    const summary = providerVault.updateProviderConfig(providerId, {
-      enabled: typeof req.body?.enabled === 'boolean' ? req.body.enabled : undefined,
-      selectedModel:
-        typeof req.body?.selectedModel === 'string' ? req.body.selectedModel : undefined,
-    });
-    res.json({ provider: summary });
-  });
+  app.post(
+    '/api/providers/management/:providerId/test',
+    providerAdminLimiter,
+    requireProviderAdmin,
+    async (req, res) => {
+      const providerId = String(req.params.providerId);
+      if (!validManagedId(providerId)) {
+        res.status(400).json({ error: 'معرّف المزود غير صالح.' });
+        return;
+      }
+      const report = await testProviderConnection(providerId);
+      res.json({
+        testResult: report.results[0],
+        provider: providerVault.getProviderSummary(providerId),
+      });
+    },
+  );
 
-  app.post('/api/providers/management/:providerId/test', async (req, res) => {
-    const { providerId } = req.params;
-    if (!validManagedId(providerId)) {
-      res.status(400).json({ error: 'معرّف المزود غير صالح.' });
-      return;
-    }
-    const report = await testProviderConnection(providerId);
-    res.json({
-      testResult: report.results[0],
-      provider: providerVault.getProviderSummary(providerId),
-    });
-  });
-
-  app.put('/api/providers/priority', (req, res) => {
+  app.put('/api/providers/priority', providerAdminLimiter, requireProviderAdmin, (req, res) => {
     const updated = providerVault.updatePrioritySettings(req.body ?? {});
     res.json({ priority: updated });
   });
 
-  app.post('/api/ai/paused/:taskId/resume', async (req, res) => {
+  app.post('/api/ai/paused/:taskId/resume', providerAdminLimiter, requireProviderAdmin, async (req, res) => {
     try {
-      const result = await resumePausedTask(req.params.taskId);
+      const result = await resumePausedTask(String(req.params.taskId));
       const anyOk = result.results.some((r) => r.ok);
       res.status(anyOk ? 200 : 503).json({
         result,
@@ -862,25 +992,174 @@ async function startServer(): Promise<void> {
     res.json({ report, episode });
   });
 
-  // Safe Media Serving Routes (generated images & rendered FFmpeg MP4 videos)
+  // Safe Media Serving Routes (generated images & rendered FFmpeg MP4 videos with strict path traversal defense)
   app.get('/api/media/images/:filename', (req, res) => {
-    const safeName = path.basename(req.params.filename);
-    const full = path.join(GENERATED_IMAGES_DIR, safeName);
-    if (!fs.existsSync(full)) {
-      res.status(404).json({ error: 'الصورة غير موجودة.' });
-      return;
+    try {
+      const full = assertSafeFileWithinDir(GENERATED_IMAGES_DIR, req.params.filename);
+      if (!fs.existsSync(full)) {
+        res.status(404).json({ error: 'الصورة غير موجودة.' });
+        return;
+      }
+      res.sendFile(full);
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'مسار ملف غير مسموح.' });
     }
-    res.sendFile(full);
   });
 
   app.get('/api/media/videos/:filename', (req, res) => {
-    const safeName = path.basename(req.params.filename);
-    const full = path.join(GENERATED_VIDEOS_DIR, safeName);
-    if (!fs.existsSync(full)) {
-      res.status(404).json({ error: 'ملف الفيديو غير موجود.' });
+    try {
+      const full = assertSafeFileWithinDir(GENERATED_VIDEOS_DIR, req.params.filename);
+      if (!fs.existsSync(full)) {
+        res.status(404).json({ error: 'ملف الفيديو غير موجود.' });
+        return;
+      }
+      res.sendFile(full);
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'مسار ملف غير مسموح.' });
+    }
+  });
+
+  // Project Asset Library, Visual History Approval, Snapshots, Cloning, Budget & Verified Backup/Restore
+  app.get('/api/studio/projects/:id/assets', (req, res) => {
+    const project = projectStore.getProject(req.params.id);
+    if (!project) {
+      res.status(404).json({ error: 'المشروع غير موجود.' });
       return;
     }
-    res.sendFile(full);
+    const storageStats = projectStore.getProjectStorageStats(project.id);
+    const audioAssets = project.episodes.flatMap((ep) =>
+      ep.scenes.flatMap((sc) =>
+        sc.dialogues
+          .filter((d) => Boolean(d.audioBase64) || (d.dubbedTracks?.length ?? 0) > 0)
+          .map((d) => ({
+            dialogueId: d.id,
+            episodeId: ep.id,
+            episodeNumber: ep.episodeNumber,
+            sceneId: sc.id,
+            sceneNumber: sc.sceneNumber,
+            characterName: d.characterName,
+            hasOriginalAudio: Boolean(d.audioBase64),
+            dubbedLanguages: (d.dubbedTracks ?? []).map((t) => t.language),
+          })),
+      ),
+    );
+    const videos = project.episodes.flatMap((ep) =>
+      (ep.renderedVideos ?? []).map((v) => ({ ...v, episodeNumber: ep.episodeNumber })),
+    );
+    res.json({
+      visualAssets: project.visualAssets ?? [],
+      videos,
+      audioAssets,
+      snapshots: project.snapshots ?? [],
+      revisions: project.revisions ?? [],
+      storageStats,
+      budgetStatus: providerVault.checkProjectBudget(project.id, project.budgetConfig),
+      budgetConfig: project.budgetConfig ?? {
+        maxEstimatedUsd: 5,
+        warnAtRatio: 0.8,
+        blockWhenExceeded: false,
+      },
+    });
+  });
+
+  app.post('/api/studio/projects/:id/assets/:assetId/approve', (req, res) => {
+    const project = projectStore.getProject(req.params.id);
+    if (!project) {
+      res.status(404).json({ error: 'المشروع غير موجود.' });
+      return;
+    }
+    const approved = approveVisualAsset(project, req.params.assetId);
+    if (!approved) {
+      res.status(404).json({ error: 'الأصل البصري غير موجود.' });
+      return;
+    }
+    projectStore.recordRevision(
+      project,
+      'visual_asset_approved',
+      `تم اعتماد الصورة ${approved.fileName} كنسخة نشطة (${approved.targetType}: ${approved.targetId}).`,
+    );
+    projectStore.saveProject(project);
+    res.json({ approved, project });
+  });
+
+  app.post('/api/studio/projects/:id/duplicate', (req, res) => {
+    try {
+      const cloned = projectStore.duplicateProject(
+        req.params.id,
+        typeof req.body?.title === 'string' ? req.body.title : undefined,
+      );
+      res.status(201).json({ project: cloned });
+    } catch (err: any) {
+      res.status(404).json({ error: err?.message || 'تعذر استنساخ المشروع.' });
+    }
+  });
+
+  app.post('/api/studio/projects/:id/snapshots', (req, res) => {
+    try {
+      const snap = projectStore.createSnapshot(
+        req.params.id,
+        String(req.body?.label || ''),
+      );
+      const project = projectStore.getProject(req.params.id);
+      res.status(201).json({ snapshot: snap, project });
+    } catch (err: any) {
+      res.status(404).json({ error: err?.message || 'تعذر إنشاء نقطة الاستعادة.' });
+    }
+  });
+
+  app.post('/api/studio/projects/:id/snapshots/:snapshotId/restore', (req, res) => {
+    try {
+      const restored = projectStore.restoreSnapshot(req.params.id, req.params.snapshotId);
+      res.json({ project: restored });
+    } catch (err: any) {
+      res.status(404).json({ error: err?.message || 'تعذر استعادة الإصدار.' });
+    }
+  });
+
+  app.put('/api/studio/projects/:id/budget', requireProviderAdmin, (req, res) => {
+    const project = projectStore.getProject(String(req.params.id));
+    if (!project) {
+      res.status(404).json({ error: 'المشروع غير موجود.' });
+      return;
+    }
+    const maxEstimatedUsd = Math.max(0.05, Number(req.body?.maxEstimatedUsd ?? 5));
+    const warnAtRatio = Math.min(0.99, Math.max(0.1, Number(req.body?.warnAtRatio ?? 0.8)));
+    const blockWhenExceeded = Boolean(req.body?.blockWhenExceeded);
+    project.budgetConfig = { maxEstimatedUsd, warnAtRatio, blockWhenExceeded };
+    projectStore.recordRevision(
+      project,
+      'budget_updated',
+      `تحديث سقف الميزانية التقديرية إلى $${maxEstimatedUsd} (منع التجاوز: ${blockWhenExceeded ? 'نعم' : 'تحذير فقط'}).`,
+    );
+    projectStore.saveProject(project);
+    res.json({
+      project,
+      budgetConfig: project.budgetConfig,
+      budgetStatus: providerVault.checkProjectBudget(project.id, project.budgetConfig),
+    });
+  });
+
+  app.get('/api/studio/projects/:id/backup', (req, res) => {
+    try {
+      const envelope = projectStore.exportProjectBackup(req.params.id);
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="hikaya_backup_${req.params.id}.json"`,
+      );
+      res.json(envelope);
+    } catch (err: any) {
+      res.status(404).json({ error: err?.message || 'المشروع غير موجود.' });
+    }
+  });
+
+  app.post('/api/studio/backups/restore', requireProviderAdmin, (req, res) => {
+    try {
+      const project = projectStore.restoreProjectBackup(req.body);
+      res.json({ project });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'فشل التحقق من النسخة الاحتياطية.' });
+    }
   });
 
   // Real AI Image Generation (Gemini Image / OpenAI Image with character consistency & failover)
@@ -943,6 +1222,8 @@ async function startServer(): Promise<void> {
         project,
         targetType: validType,
         targetId: String(targetId),
+        episodeId: typeof episodeId === 'string' ? episodeId : undefined,
+        sceneId: typeof sceneId === 'string' ? sceneId : undefined,
         prompt: finalPrompt,
         presentCharacterIds: presentCharIds,
         preferredProvider:
@@ -1117,6 +1398,52 @@ async function startServer(): Promise<void> {
     }
   });
 
+  app.post('/api/studio/projects/:id/episodes/:epId/dub', aiExecutionLimiter, async (req, res) => {
+    const project = projectStore.getProject(String(req.params.id));
+    if (!project) {
+      res.status(404).json({ error: 'المشروع غير موجود.' });
+      return;
+    }
+    const episode = project.episodes.find((ep) => ep.id === String(req.params.epId));
+    if (!episode) {
+      res.status(404).json({ error: 'الحلقة غير موجودة.' });
+      return;
+    }
+    const { sceneId, dialogueId, targetLanguage, preferredProvider } = req.body ?? {};
+    const scene = episode.scenes.find((s) => s.id === sceneId);
+    const dialogue = scene?.dialogues.find((d) => d.id === dialogueId);
+    if (!scene || !dialogue) {
+      res.status(404).json({ error: 'سطر الحوار غير موجود.' });
+      return;
+    }
+    const lang: 'ar' | 'en' | 'ja' =
+      targetLanguage === 'en' || targetLanguage === 'ja' ? targetLanguage : 'ar';
+    const ch = project.characters.find((c) => c.id === dialogue.characterId);
+    const voiceName = ch?.voiceProfile.geminiVoiceName ?? 'Charon';
+
+    try {
+      const dubbedTrack = await dubDialoguePreservingOriginal({
+        dialogue,
+        targetLanguage: lang,
+        voiceName,
+        preferredProvider:
+          preferredProvider === 'gemini' || preferredProvider === 'openai'
+            ? preferredProvider
+            : 'auto',
+        projectId: project.id,
+        episodeId: episode.id,
+      });
+      projectStore.saveProject(project);
+      res.json({
+        dialogue,
+        dubbedTrack,
+        originalPreserved: Boolean(dialogue.audioBase64),
+      });
+    } catch (err: any) {
+      res.status(502).json({ error: err?.message || 'تعذر إنشاء المسار الصوتي المدبلج.' });
+    }
+  });
+
   app.post('/api/studio/lipsync', (req, res) => {
     const { text, durationSec, emotion } = req.body ?? {};
     const visemes = generateVisemeTimeline(
@@ -1135,7 +1462,8 @@ async function startServer(): Promise<void> {
       return;
     }
     const lang = req.params.lang === 'en' ? 'en' : req.params.lang === 'ja' ? 'ja' : 'ar';
-    const srt = buildEpisodeSubtitlesSRT(episode, lang);
+    const rtlArabic = req.query.rtl === 'false' ? false : true;
+    const srt = buildEpisodeSubtitlesSRT(episode, lang, undefined, { rtlArabic });
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
     res.setHeader(
       'Content-Disposition',
@@ -1150,6 +1478,30 @@ async function startServer(): Promise<void> {
       res.status(404).json({ error: 'المشروع غير موجود.' });
       return;
     }
+
+    // Strict QC Export Blocking Gate: block ZIP if any episode has critical FAIL checks
+    const blockingReports = project.episodes
+      .map((ep) => {
+        const report = qcEngine.evaluateEpisode(project, ep);
+        ep.qcReport = report;
+        return { episodeNumber: ep.episodeNumber, report };
+      })
+      .filter((item) => item.report.criticalFailureCount > 0);
+
+    if (blockingReports.length > 0) {
+      const failedChecks = blockingReports.flatMap((b) =>
+        b.report.checks
+          .filter((c) => c.status === 'FAIL')
+          .map((c) => `ح${b.episodeNumber} [${c.code}]: ${c.details}`),
+      );
+      res.status(409).json({
+        error: `التصدير النهائي محجوب بواسطة بوابة الجودة (QC): يوجد ${failedChecks.length} فشل حرج يجب معالجته أولاً.`,
+        criticalFailures: failedChecks,
+        qcBlocking: true,
+      });
+      return;
+    }
+
     const zipBuffer = await createProjectBundleZip(project);
     res.setHeader('Content-Type', 'application/zip');
     res.setHeader('Content-Disposition', `attachment; filename="hikaya_${project.id}.zip"`);

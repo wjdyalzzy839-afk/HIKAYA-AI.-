@@ -1,8 +1,8 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { buildEpisodeSubtitlesSRT } from './voiceEngine.ts';
 import { GENERATED_IMAGES_DIR } from './imageEngine.ts';
+import { assertSafeFileWithinDir } from './securityMiddleware.ts';
 import type {
   AnimeProject,
   Episode,
@@ -10,17 +10,107 @@ import type {
   Scene,
   StoryboardShot,
 } from './types.ts';
+import { buildEpisodeSubtitlesSRT } from './voiceEngine.ts';
 
 export const GENERATED_VIDEOS_DIR = path.resolve('data/generated/videos');
 const TEMP_RENDER_DIR = path.resolve('data/generated/tmp');
 
-function escapeXml(str: string): string {
-  return str
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&apos;');
+export interface ExternalAnimationAdapter {
+  id: string;
+  name: string;
+  mode: 'gpu_cloud' | 'external_worker';
+  isAvailable(): boolean;
+  notes: string;
+}
+
+export const EXTERNAL_ANIMATION_ADAPTERS: ExternalAnimationAdapter[] = [
+  {
+    id: 'animatediff-comfyui',
+    name: 'AnimateDiff / ComfyUI Worker',
+    mode: 'external_worker',
+    isAvailable: () => Boolean(process.env.COMFYUI_API_URL?.trim()),
+    notes: 'يتطلب خادم GPU خارجي متصلاً عبر COMFYUI_API_URL لتحويل الإطارات إلى حركة عصبية كاملة.',
+  },
+  {
+    id: 'cloud-video-gen',
+    name: 'Cloud Video Diffusion Adapter',
+    mode: 'gpu_cloud',
+    isAvailable: () => Boolean(process.env.EXTERNAL_VIDEO_WORKER_URL?.trim()),
+    notes: 'واجهة توسعة مستقبلية لمحرك فيديو سحابي خارجي؛ غير مفعلة محلياً في بيئة CPU الحالية.',
+  },
+];
+
+export function checkVideoCapabilities(): {
+  ffmpegAvailable: boolean;
+  ffmpegVersion: string | null;
+  ffprobeAvailable: boolean;
+  imageMagickAvailable: boolean;
+  codecs: { libx264: boolean; aac: boolean };
+  subtitlesFilterAvailable: boolean;
+  arabicFontAvailable: boolean;
+  arabicFontPath: string | null;
+  renderKind: 'animatic';
+  externalAnimationAdapters: { id: string; name: string; available: boolean; notes: string }[];
+} {
+  let ffmpegAvailable = false;
+  let ffmpegVersion: string | null = null;
+  let libx264 = false;
+  let aac = false;
+  let subtitlesFilterAvailable = false;
+  let ffprobeAvailable = false;
+  let imageMagickAvailable = false;
+
+  try {
+    const out = execFileSync('ffmpeg', ['-version'], { encoding: 'utf-8', stdio: 'pipe' });
+    ffmpegAvailable = true;
+    ffmpegVersion = out.split('\n')[0]?.trim() || 'ffmpeg';
+    const encoders = execFileSync('ffmpeg', ['-encoders'], { encoding: 'utf-8', stdio: 'pipe' });
+    libx264 = encoders.includes('libx264');
+    aac = encoders.includes(' aac ') || encoders.includes('aac\n');
+    const filters = execFileSync('ffmpeg', ['-filters'], { encoding: 'utf-8', stdio: 'pipe' });
+    subtitlesFilterAvailable = filters.includes(' subtitles ');
+  } catch {
+    ffmpegAvailable = false;
+  }
+
+  try {
+    execFileSync('ffprobe', ['-version'], { stdio: 'pipe' });
+    ffprobeAvailable = true;
+  } catch {
+    ffprobeAvailable = false;
+  }
+
+  try {
+    execFileSync('convert', ['-version'], { stdio: 'pipe' });
+    imageMagickAvailable = true;
+  } catch {
+    imageMagickAvailable = false;
+  }
+
+  const fontCandidates = [
+    '/usr/share/fonts/truetype/noto/NotoNaskhArabic-Regular.ttf',
+    '/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf',
+    '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',
+  ];
+  const arabicFontPath = fontCandidates.find((p) => fs.existsSync(p)) ?? null;
+
+  return {
+    ffmpegAvailable,
+    ffmpegVersion,
+    ffprobeAvailable,
+    imageMagickAvailable,
+    codecs: { libx264, aac },
+    subtitlesFilterAvailable,
+    arabicFontAvailable: Boolean(arabicFontPath && arabicFontPath.includes('Arabic')),
+    arabicFontPath,
+    renderKind: 'animatic',
+    externalAnimationAdapters: EXTERNAL_ANIMATION_ADAPTERS.map((a) => ({
+      id: a.id,
+      name: a.name,
+      available: a.isAvailable(),
+      notes: a.notes,
+    })),
+  };
 }
 
 function getSkyPalette(timeOfDay: Scene['timeOfDay']): [string, string, string] {
@@ -186,7 +276,7 @@ function getCameraMotionFilter(shot: StoryboardShot, fps: number): string {
       return `scale=1440:810,crop=1280:720:x='80+40*sin(n*0.08)':y='45+15*cos(n*0.06)'`;
     case 'static':
     default:
-      return `scale=1280:720`;
+      return `scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2`;
   }
 }
 
@@ -236,6 +326,11 @@ export function renderAnimeVideoMP4(options: {
   sceneId?: string;
   subtitleLang?: 'ar' | 'en' | 'ja' | 'none';
 }): RenderedVideoArtifact {
+  const caps = checkVideoCapabilities();
+  if (!caps.ffmpegAvailable || !caps.ffprobeAvailable || !caps.codecs.libx264) {
+    throw new Error('أدوات FFmpeg/FFprobe أو ترميز H.264 غير متوفرة في النظام.');
+  }
+
   fs.mkdirSync(GENERATED_VIDEOS_DIR, { recursive: true });
   const runTmp = path.join(TEMP_RENDER_DIR, `render_${Date.now()}_${Math.floor(Math.random() * 1000)}`);
   fs.mkdirSync(runTmp, { recursive: true });
@@ -263,24 +358,30 @@ export function renderAnimeVideoMP4(options: {
 
         let usedGeneratedImage = false;
         if (shot.generatedImageUrl) {
-          const candidatePath = path.join(GENERATED_IMAGES_DIR, path.basename(shot.generatedImageUrl));
-          if (fs.existsSync(candidatePath)) {
-            execFileSync(
-              'convert',
-              [
-                candidatePath,
-                '-resize',
-                '1280x720^',
-                '-gravity',
-                'center',
-                '-extent',
-                '1280x720',
-                shotPng,
-              ],
-              { stdio: 'pipe' },
-            );
-            usedGeneratedImage = true;
-            usesRealAiImages = true;
+          const baseName = path.basename(shot.generatedImageUrl);
+          try {
+            const candidatePath = assertSafeFileWithinDir(GENERATED_IMAGES_DIR, baseName);
+            if (fs.existsSync(candidatePath)) {
+              // Maintain 16:9 aspect ratio safely without stretching
+              execFileSync(
+                'convert',
+                [
+                  candidatePath,
+                  '-resize',
+                  '1280x720^',
+                  '-gravity',
+                  'center',
+                  '-extent',
+                  '1280x720',
+                  shotPng,
+                ],
+                { stdio: 'pipe' },
+              );
+              usedGeneratedImage = true;
+              usesRealAiImages = true;
+            }
+          } catch {
+            usedGeneratedImage = false;
           }
         }
 
@@ -290,6 +391,10 @@ export function renderAnimeVideoMP4(options: {
 
         const motionFilter = getCameraMotionFilter(shot, fps);
         const dur = Math.max(1.5, Number(shot.durationSec || 3));
+        const fadeFilters =
+          shot.transition === 'fade' || shot.transition === 'dissolve'
+            ? `,fade=t=in:st=0:d=0.25,fade=t=out:st=${Math.max(0.5, dur - 0.25).toFixed(2)}:d=0.25`
+            : '';
 
         execFileSync(
           'ffmpeg',
@@ -304,7 +409,7 @@ export function renderAnimeVideoMP4(options: {
             '-t',
             String(dur),
             '-vf',
-            `${motionFilter},format=yuv420p`,
+            `${motionFilter}${fadeFilters},format=yuv420p`,
             '-c:v',
             'libx264',
             '-preset',
@@ -320,7 +425,6 @@ export function renderAnimeVideoMP4(options: {
       }
     }
 
-    // Concatenate video clips
     const videoOnlyMp4 = path.join(runTmp, 'video_only.mp4');
     if (clipPaths.length === 1) {
       fs.copyFileSync(clipPaths[0], videoOnlyMp4);
@@ -349,12 +453,11 @@ export function renderAnimeVideoMP4(options: {
       );
     }
 
-    // Build combined audio track (real dialogue WAVs if generated, else quiet ambient tone padded to total duration)
     const videoInfo = probeVideoFile(videoOnlyMp4);
     const totalDuration = Math.max(2, videoInfo.durationSec);
     const baseAudioWav = path.join(runTmp, 'audio_mix.wav');
 
-    // Start with soft procedural ambient bed at low volume so MP4 always carries a clean valid AAC stream
+    // Keep soft ambient bed very quiet (-32dB / volume 0.025) so dialogue remains clear and balanced
     execFileSync(
       'ffmpeg',
       [
@@ -381,7 +484,11 @@ export function renderAnimeVideoMP4(options: {
             d.audioMimeType?.includes('mp3') || d.audioMimeType?.includes('mpeg') ? 'mp3' : 'wav';
           const dlgPath = path.join(runTmp, `dlg_${scene.sceneNumber}_${dIdx}.${ext}`);
           fs.writeFileSync(dlgPath, Buffer.from(d.audioBase64, 'base64'));
-          dialogueFiles.push({ file: dlgPath, startSec: lineCursor });
+          const startAt =
+            typeof d.startSecOffset === 'number' && d.startSecOffset >= 0
+              ? sceneStartCursor + d.startSecOffset
+              : lineCursor;
+          dialogueFiles.push({ file: dlgPath, startSec: startAt });
         }
         lineCursor += Math.max(1, d.durationSec);
       }
@@ -403,7 +510,7 @@ export function renderAnimeVideoMP4(options: {
         args.push('-i', df.file);
         const delayMs = Math.max(0, Math.round(df.startSec * 1000));
         filterParts.push(
-          `[${idx + 1}:a]aformat=sample_rates=24000:channel_layouts=mono,adelay=${delayMs}|${delayMs}[v${idx}]`,
+          `[${idx + 1}:a]aformat=sample_rates=24000:channel_layouts=mono,volume=1.35,adelay=${delayMs}|${delayMs}[v${idx}]`,
         );
         mixLabels.push(`[v${idx}]`);
       });
@@ -419,14 +526,14 @@ export function renderAnimeVideoMP4(options: {
     const scope = options.sceneId ? 'scene' : 'episode';
     const safeScopeId = (options.sceneId || options.episode.id).replace(/[^a-zA-Z0-9_-]/g, '');
     const fileName = `${options.project.id}_${scope}_${safeScopeId}_${subtitleLang}_${Date.now()}.mp4`;
-    const finalMp4Path = path.join(GENERATED_VIDEOS_DIR, fileName);
+    const finalMp4Path = assertSafeFileWithinDir(GENERATED_VIDEOS_DIR, fileName);
 
     const srtContent =
       subtitleLang !== 'none'
         ? buildEpisodeSubtitlesSRT(options.episode, subtitleLang, options.sceneId)
         : '';
 
-    if (subtitleLang !== 'none' && srtContent.trim()) {
+    if (subtitleLang !== 'none' && srtContent.trim() && caps.subtitlesFilterAvailable) {
       const srtPath = path.join(runTmp, 'subs.srt');
       fs.writeFileSync(srtPath, srtContent, 'utf-8');
       const escapedSrt = srtPath.replace(/\\/g, '/').replace(/:/g, '\\:');
@@ -474,13 +581,14 @@ export function renderAnimeVideoMP4(options: {
     }
 
     const finalProbe = probeVideoFile(finalMp4Path);
-    if (!finalProbe.valid) {
-      throw new Error('فشل التحقق من سلامة ملف الفيديو النهائي عبر ffprobe.');
+    if (!finalProbe.valid || !finalProbe.hasAudioTrack) {
+      throw new Error('فشل التحقق من سلامة ملف الفيديو أو المسار الصوتي عبر ffprobe.');
     }
 
     return {
       id: `vid-${Date.now()}`,
       scope,
+      renderKind: 'animatic',
       sceneId: options.sceneId,
       episodeId: options.episode.id,
       subtitleLang,

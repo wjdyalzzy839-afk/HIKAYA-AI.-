@@ -13,7 +13,6 @@ export class ContinuityEngine {
     const charMap = new Map(project.characters.map((c) => [c.id, c]));
     const locationMap = new Map(project.world.locations.map((l) => [l.id, l]));
 
-    // Track facts revealed sequentially across scenes
     const knownSoFar = new Map<string, Set<string>>();
     for (const char of project.characters) {
       knownSoFar.set(
@@ -26,6 +25,7 @@ export class ContinuityEngine {
     }
 
     const seenSceneNumbers = new Set<number>();
+    const seenSceneTitles = new Set<string>();
 
     for (const scene of episode.scenes) {
       if (seenSceneNumbers.has(scene.sceneNumber)) {
@@ -39,7 +39,18 @@ export class ContinuityEngine {
       }
       seenSceneNumbers.add(scene.sceneNumber);
 
-      // Location consistency check
+      const normalizedTitle = scene.title.trim().toLowerCase();
+      if (normalizedTitle && seenSceneTitles.has(normalizedTitle)) {
+        issues.push({
+          id: `dup-scene-${scene.id}`,
+          severity: 'warning',
+          category: 'duplicate_scene',
+          sceneId: scene.id,
+          message: `تشابه أو تكرار عنوان المشهد "${scene.title}" داخل الحلقة ${episode.episodeNumber}.`,
+        });
+      }
+      if (normalizedTitle) seenSceneTitles.add(normalizedTitle);
+
       if (scene.locationId && !locationMap.has(scene.locationId)) {
         issues.push({
           id: `loc-${scene.id}`,
@@ -50,7 +61,8 @@ export class ContinuityEngine {
         });
       }
 
-      // Character identity & knowledge checks
+      const authorizedChanges = new Set(scene.authorizedOutfitChanges ?? []);
+
       for (const charId of scene.presentCharacterIds) {
         const profile = charMap.get(charId);
         if (!profile) {
@@ -65,6 +77,23 @@ export class ContinuityEngine {
           continue;
         }
 
+        // Premature appearance before planned narrative introduction
+        const introEp = profile.introducedInEpisode ?? 1;
+        const introSc = profile.introducedInScene ?? 1;
+        if (
+          episode.episodeNumber < introEp ||
+          (episode.episodeNumber === introEp && scene.sceneNumber < introSc)
+        ) {
+          issues.push({
+            id: `premature-${scene.id}-${charId}`,
+            severity: 'error',
+            category: 'premature_appearance',
+            sceneId: scene.id,
+            characterId: charId,
+            message: `ظهور مبكر للشخصية "${profile.name}" في الحلقة ${episode.episodeNumber} المشهد ${scene.sceneNumber} قبل موعد ظهورها المحدد (ح${introEp}/م${introSc}).`,
+          });
+        }
+
         if (!profile.outfit?.trim() || !profile.eyeColor?.trim() || !profile.hair?.trim()) {
           issues.push({
             id: `char-incomplete-${scene.id}-${charId}`,
@@ -75,9 +104,33 @@ export class ContinuityEngine {
             message: `ملف الهوية البصرية للشخصية "${profile.name}" يفتقد تفاصيل المظهر/الملابس/العيون.`,
           });
         }
+
+        // Outfit drift detection unless authorized explicitly in scene.authorizedOutfitChanges
+        if (!authorizedChanges.has(charId)) {
+          const sceneCorpus = [
+            scene.summary,
+            ...scene.shots.map((sh) => `${sh.characterActions} ${sh.imagePrompt}`),
+          ]
+            .join(' ')
+            .toLowerCase();
+          const driftSignals = ['ملابس مختلفة', 'زي مختلف', 'غيرت ملابس', 'بدلت ملابس', 'different outfit', 'outfit change'];
+          const mentionsChar =
+            sceneCorpus.includes(profile.name.toLowerCase()) ||
+            sceneCorpus.includes(profile.japaneseName.toLowerCase()) ||
+            scene.presentCharacterIds.length === 1;
+          if (mentionsChar && driftSignals.some((sig) => sceneCorpus.includes(sig))) {
+            issues.push({
+              id: `outfit-drift-${scene.id}-${charId}`,
+              severity: 'warning',
+              category: 'outfit_drift',
+              sceneId: scene.id,
+              characterId: charId,
+              message: `انحراف محتمل في ملابس الشخصية "${profile.name}" بالمشهد ${scene.sceneNumber} دون تسجيل إذن تغيير ملابس في المشهد.`,
+            });
+          }
+        }
       }
 
-      // Check dialogue speakers belong to present characters and check knowledge leaks
       const presentSet = new Set(scene.presentCharacterIds);
       for (const line of scene.dialogues) {
         if (!presentSet.has(line.characterId)) {
@@ -107,14 +160,12 @@ export class ContinuityEngine {
         }
       }
 
-      // Propagate revealed facts to present characters
       for (const fact of scene.revealedFacts) {
         for (const cid of scene.presentCharacterIds) {
           knownSoFar.get(cid)?.add(fact);
         }
       }
 
-      // Cross-check scene summary against preserved HIKAYA historical/geographical knowledge
       const hits = this.knowledgeSearch.search(scene.summary, 2);
       for (const hit of hits) {
         if (!hit.verified) {

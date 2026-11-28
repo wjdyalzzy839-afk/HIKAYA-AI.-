@@ -9,8 +9,12 @@ import type {
   ManagedProviderSummary,
   PausedTaskRecord,
   PipelineRunState,
+  ProjectBudgetConfig,
   ProviderAuditLogEntry,
   ProviderQuotaInfo,
+  UsageAggregateBucket,
+  UsageLedgerEntry,
+  UsageSummaryReport,
 } from './types.ts';
 
 interface EncryptedSecretPayload {
@@ -45,6 +49,7 @@ interface NonSecretProviderStateFile {
   auditLogs: ProviderAuditLogEntry[];
   pausedTasks: PausedTaskRecord[];
   pipelineRuns: PipelineRunState[];
+  usageLogs: UsageLedgerEntry[];
 }
 
 export const PROVIDER_MODELS: Record<
@@ -67,6 +72,16 @@ const PROVIDER_DISPLAY_NAMES: Record<ManagedProviderId, string> = {
   gemini: 'Google Gemini',
   openai: 'OpenAI ChatGPT',
 };
+
+function writeJsonAtomic(filePath: string, data: unknown, mode?: number): void {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(data, null, 2), {
+    encoding: 'utf-8',
+    ...(mode !== undefined ? { mode } : {}),
+  });
+  fs.renameSync(tmp, filePath);
+}
 
 export function maskSecretKey(rawKey: string): string {
   const clean = rawKey.trim();
@@ -114,12 +129,51 @@ function decryptSecret(payload: EncryptedSecretPayload): string | null {
   }
 }
 
+export function estimateOperationUsd(
+  provider: ManagedProviderId,
+  operation: 'text' | 'image' | 'voice' | 'test',
+  model: string,
+  promptTokens = 600,
+  completionTokens = 450,
+): number {
+  if (operation === 'image') {
+    return provider === 'openai' ? 0.04 : 0.025;
+  }
+  if (operation === 'voice') {
+    return 0.008;
+  }
+  if (operation === 'test') {
+    return 0.0002;
+  }
+  const lower = model.toLowerCase();
+  const ratePer1k =
+    lower.includes('4.1') || lower.includes('neon')
+      ? 0.008
+      : lower.includes('gpt-4o') && !lower.includes('mini')
+        ? 0.005
+        : 0.0012;
+  const tokens = Math.max(100, promptTokens + completionTokens);
+  return Number(((tokens / 1000) * ratePer1k).toFixed(5));
+}
+
+function emptyBucket(): UsageAggregateBucket {
+  return {
+    geminiRequests: 0,
+    openaiRequests: 0,
+    imagesGenerated: 0,
+    voiceRequests: 0,
+    errorsCount: 0,
+    estimatedUsd: 0,
+  };
+}
+
 export class ProviderVaultManager {
   private readonly vaultPath: string;
   private readonly statePath: string;
   private vaultData: EncryptedVaultFile = { version: 1, secrets: {} };
   private state: NonSecretProviderStateFile;
   private readonly runtimeKeysCache = new Map<ManagedProviderId, string>();
+  private readonly ephemeralProviders = new Set<ManagedProviderId>();
 
   constructor(
     vaultPath = path.join('data', '.hikaya_vault.enc.json'),
@@ -170,6 +224,7 @@ export class ProviderVaultManager {
       auditLogs: [],
       pausedTasks: [],
       pipelineRuns: [],
+      usageLogs: [],
     };
   }
 
@@ -198,6 +253,7 @@ export class ProviderVaultManager {
           auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : [],
           pausedTasks: Array.isArray(parsed.pausedTasks) ? parsed.pausedTasks : [],
           pipelineRuns: Array.isArray(parsed.pipelineRuns) ? parsed.pipelineRuns : [],
+          usageLogs: Array.isArray(parsed.usageLogs) ? parsed.usageLogs : [],
         };
       }
     } catch {
@@ -227,8 +283,7 @@ export class ProviderVaultManager {
 
   private persistState(): void {
     try {
-      fs.mkdirSync(path.dirname(this.statePath), { recursive: true });
-      fs.writeFileSync(this.statePath, JSON.stringify(this.state, null, 2), 'utf-8');
+      writeJsonAtomic(this.statePath, this.state);
     } catch {
       // Ignore write failures in read-only filesystem
     }
@@ -236,46 +291,77 @@ export class ProviderVaultManager {
 
   private persistVault(): void {
     try {
-      fs.mkdirSync(path.dirname(this.vaultPath), { recursive: true });
-      fs.writeFileSync(this.vaultPath, JSON.stringify(this.vaultData, null, 2), {
-        encoding: 'utf-8',
-        mode: 0o600,
-      });
+      writeJsonAtomic(this.vaultPath, this.vaultData, 0o600);
     } catch {
       // Ignore write failures in read-only filesystem
     }
   }
 
-  setProviderKey(providerId: ManagedProviderId, rawApiKey: string): ManagedProviderSummary {
+  setProviderKey(
+    providerId: ManagedProviderId,
+    rawApiKey: string,
+    options?: { requirePersistent?: boolean },
+  ): ManagedProviderSummary {
     const clean = rawApiKey.trim();
     if (!clean || clean.length < 8) {
       throw new Error('مفتاح API غير مكتمل. يرجى إدخال مفتاح صحيح.');
     }
+
+    const { vaultKeyPersistent } = getEnvConfig();
+    if (!vaultKeyPersistent && options?.requirePersistent) {
+      throw new Error(
+        'ممنوع تشفير وتخزين المفاتيح بشكل دائم بمفتاح جلسة مؤقت؛ اضبط HIKAYA_VAULT_KEY بطول 16 حرفاً على الأقل أولاً.',
+      );
+    }
+
     this.runtimeKeysCache.set(providerId, clean);
-    this.vaultData.secrets[providerId] = encryptSecret(clean);
     this.state.providers[providerId].lastConnectionStatus = 'untested';
     this.state.providers[providerId].lastErrorCategory = null;
     this.state.providers[providerId].lastErrorMessage = null;
-    this.persistVault();
+
+    if (vaultKeyPersistent) {
+      this.ephemeralProviders.delete(providerId);
+      this.vaultData.secrets[providerId] = encryptSecret(clean);
+      this.persistVault();
+    } else {
+      // Never write permanently encrypted secrets to disk using an ephemeral key that changes on restart
+      this.ephemeralProviders.add(providerId);
+      delete this.vaultData.secrets[providerId];
+      if (fs.existsSync(this.vaultPath)) {
+        this.persistVault();
+      }
+    }
+
     this.persistState();
     return this.getProviderSummary(providerId);
   }
 
   deleteProviderKey(providerId: ManagedProviderId): ManagedProviderSummary {
     this.runtimeKeysCache.delete(providerId);
+    this.ephemeralProviders.delete(providerId);
     delete this.vaultData.secrets[providerId];
     this.state.providers[providerId].lastConnectionStatus = 'untested';
     this.state.providers[providerId].lastErrorCategory = null;
     this.state.providers[providerId].lastErrorMessage = null;
     this.state.providers[providerId].quotaInfo = null;
-    this.persistVault();
+    if (fs.existsSync(this.vaultPath)) {
+      this.persistVault();
+    }
     this.persistState();
     return this.getProviderSummary(providerId);
   }
 
-  getResolvedApiKey(providerId: ManagedProviderId): { key: string; source: 'vault' | 'env' | 'none' } {
+  getResolvedApiKey(providerId: ManagedProviderId): {
+    key: string;
+    source: 'vault' | 'memory_ephemeral' | 'env' | 'none';
+  } {
     const cached = this.runtimeKeysCache.get(providerId);
-    if (cached) return { key: cached, source: 'vault' };
+    if (cached) {
+      return {
+        key: cached,
+        source: this.ephemeralProviders.has(providerId) ? 'memory_ephemeral' : 'vault',
+      };
+    }
 
     const encrypted = this.vaultData.secrets[providerId];
     if (encrypted) {
@@ -336,6 +422,118 @@ export class ProviderVaultManager {
     this.persistState();
   }
 
+  recordUsageEvent(entry: {
+    provider: ManagedProviderId;
+    operation: 'text' | 'image' | 'voice' | 'test';
+    model: string;
+    projectId?: string;
+    episodeId?: string;
+    success: boolean;
+    promptTokens?: number;
+    completionTokens?: number;
+  }): UsageLedgerEntry {
+    const estimatedUsd = entry.success
+      ? estimateOperationUsd(
+          entry.provider,
+          entry.operation,
+          entry.model,
+          entry.promptTokens,
+          entry.completionTokens,
+        )
+      : 0;
+    const item: UsageLedgerEntry = {
+      id: `usg-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      timestamp: new Date().toISOString(),
+      provider: entry.provider,
+      operation: entry.operation,
+      model: entry.model,
+      projectId: entry.projectId,
+      episodeId: entry.episodeId,
+      success: entry.success,
+      estimatedUsd,
+      promptTokens: entry.promptTokens,
+      completionTokens: entry.completionTokens,
+    };
+    this.state.usageLogs.unshift(item);
+    this.state.usageLogs = this.state.usageLogs.slice(0, 500);
+    this.persistState();
+    return item;
+  }
+
+  getProjectSpentUsd(projectId: string): number {
+    return Number(
+      this.state.usageLogs
+        .filter((u) => u.projectId === projectId)
+        .reduce((acc, u) => acc + u.estimatedUsd, 0)
+        .toFixed(5),
+    );
+  }
+
+  checkProjectBudget(
+    projectId: string,
+    budgetConfig?: ProjectBudgetConfig,
+  ): {
+    spentUsd: number;
+    maxUsd: number;
+    ratio: number;
+    warning: boolean;
+    exceeded: boolean;
+    blocked: boolean;
+  } {
+    const spentUsd = this.getProjectSpentUsd(projectId);
+    const maxUsd = Math.max(0.01, budgetConfig?.maxEstimatedUsd ?? 5);
+    const warnAtRatio = budgetConfig?.warnAtRatio ?? 0.8;
+    const ratio = spentUsd / maxUsd;
+    const exceeded = spentUsd >= maxUsd;
+    const warning = ratio >= warnAtRatio;
+    const blocked = Boolean(budgetConfig?.blockWhenExceeded && exceeded);
+    return {
+      spentUsd,
+      maxUsd,
+      ratio: Number(ratio.toFixed(3)),
+      warning,
+      exceeded,
+      blocked,
+    };
+  }
+
+  getUsageSummary(): UsageSummaryReport {
+    const totals = emptyBucket();
+    const byProject: Record<string, UsageAggregateBucket> = {};
+    const byEpisode: Record<string, UsageAggregateBucket> = {};
+
+    const applyEntry = (bucket: UsageAggregateBucket, u: UsageLedgerEntry) => {
+      if (u.provider === 'gemini') bucket.geminiRequests += 1;
+      if (u.provider === 'openai') bucket.openaiRequests += 1;
+      if (u.operation === 'image' && u.success) bucket.imagesGenerated += 1;
+      if (u.operation === 'voice' && u.success) bucket.voiceRequests += 1;
+      if (!u.success) bucket.errorsCount += 1;
+      bucket.estimatedUsd = Number((bucket.estimatedUsd + u.estimatedUsd).toFixed(5));
+    };
+
+    for (const u of this.state.usageLogs) {
+      applyEntry(totals, u);
+      if (u.projectId) {
+        if (!byProject[u.projectId]) byProject[u.projectId] = emptyBucket();
+        applyEntry(byProject[u.projectId], u);
+      }
+      if (u.episodeId) {
+        if (!byEpisode[u.episodeId]) byEpisode[u.episodeId] = emptyBucket();
+        applyEntry(byEpisode[u.episodeId], u);
+      }
+    }
+
+    return {
+      isEstimateOnly: true,
+      disclaimer:
+        'تنبيه: هذه الأرقام تقديرات استهلاك وتكلفة استرشادية محسوبة محلياً من الطلبات المنفذة، وليست فاتورة رسمية من Google أو OpenAI.',
+      totals,
+      byProject,
+      byEpisode,
+      recentEntries: this.state.usageLogs.slice(0, 40),
+    };
+  }
+
   getProviderSummary(providerId: ManagedProviderId): ManagedProviderSummary {
     const metrics = this.state.providers[providerId];
     const resolved = this.getResolvedApiKey(providerId);
@@ -348,10 +546,14 @@ export class ProviderVaultManager {
       enabled: metrics.enabled,
       configured: resolved.key.length > 0,
       keySource: resolved.source,
+      ephemeralWarning:
+        resolved.source === 'memory_ephemeral'
+          ? 'تم حفظ المفتاح في الذاكرة المؤقتة لهذه الجلسة فقط ولن يبقى بعد إعادة التشغيل لأن HIKAYA_VAULT_KEY غير مضبوط.'
+          : null,
       maskedKey:
         resolved.source === 'vault'
           ? this.vaultData.secrets[providerId]?.maskedKey ?? maskSecretKey(resolved.key)
-          : resolved.source === 'env'
+          : resolved.source === 'env' || resolved.source === 'memory_ephemeral'
             ? maskSecretKey(resolved.key)
             : null,
       selectedModel: metrics.selectedModel,

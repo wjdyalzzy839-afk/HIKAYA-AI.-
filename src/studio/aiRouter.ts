@@ -29,6 +29,10 @@ export interface UnifiedAIRequest {
   systemInstruction?: string;
   jsonMode?: boolean;
   stage?: string;
+  projectId?: string;
+  episodeId?: string;
+  budgetConfig?: import('./types.ts').ProjectBudgetConfig;
+  allowOverBudget?: boolean;
   idempotencyKey?: string;
   allowFailover?: boolean;
 }
@@ -282,6 +286,31 @@ export async function runMultiProviderWithFailover(
   }
 
   const executeFlow = async (): Promise<UnifiedAIResponse> => {
+    if (req.projectId && req.budgetConfig && !req.allowOverBudget) {
+      const budgetStatus = vault.checkProjectBudget(req.projectId, req.budgetConfig);
+      if (budgetStatus.blocked) {
+        const primary = vault.getPrioritySettings().primaryProvider;
+        const msg = `تم الوصول إلى سقف الميزانية للمشروع ($${budgetStatus.spentUsd} / $${budgetStatus.maxUsd}). يمكنك رفع الحد أو السماح بالتجاوز من إدارة المزودين.`;
+        return {
+          task: req.task,
+          requestedProvider,
+          usedProvider: 'none',
+          failoverUsed: false,
+          results: [
+            {
+              provider: primary,
+              ok: false,
+              model: vault.getProviderSummary(primary).selectedModel,
+              statusCode: 402,
+              errorCategory: 'budget_exceeded',
+              error: msg,
+              latencyMs: 0,
+            },
+          ],
+        };
+      }
+    }
+
     // Compare-both mode executes Gemini and OpenAI side-by-side
     if (requestedProvider === 'both') {
       const targets: ManagedProviderId[] = ['gemini', 'openai'];
@@ -305,6 +334,16 @@ export async function runMultiProviderWithFailover(
             errorCategory: res.errorCategory,
             errorMessage: res.error,
             quotaInfo: res.quotaInfo,
+          });
+          vault.recordUsageEvent({
+            provider: pid,
+            operation: 'text',
+            model: res.model,
+            projectId: req.projectId,
+            episodeId: req.episodeId,
+            success: res.ok,
+            promptTokens: res.usage?.promptTokens,
+            completionTokens: res.usage?.completionTokens,
           });
           return res;
         }),
@@ -369,6 +408,16 @@ export async function runMultiProviderWithFailover(
           errorCategory: out.errorCategory,
           errorMessage: out.error,
           quotaInfo: out.quotaInfo,
+        });
+        vault.recordUsageEvent({
+          provider: pid,
+          operation: 'text',
+          model: out.model,
+          projectId: req.projectId,
+          episodeId: req.episodeId,
+          success: out.ok,
+          promptTokens: out.usage?.promptTokens,
+          completionTokens: out.usage?.completionTokens,
         });
 
         if (out.ok) break;

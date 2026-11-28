@@ -1,11 +1,17 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { buildVerifiedBackupEnvelope } from './exportEngine.ts';
+import { GENERATED_IMAGES_DIR } from './imageEngine.ts';
 import { generateVisemeTimeline } from './lipSyncEngine.ts';
 import type {
   AnimeProject,
   Phase1AuditReport,
   ProductionJob,
+  ProjectBackupEnvelope,
+  ProjectVersionSnapshot,
 } from './types.ts';
+import { GENERATED_VIDEOS_DIR } from './videoEngine.ts';
 
 function buildStarterProject(): AnimeProject {
   const now = '2026-11-28T12:00:00.000Z';
@@ -393,11 +399,13 @@ export class ProjectStore {
   private persist(): void {
     try {
       fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
+      const tmp = `${this.filePath}.${process.pid}.${Date.now()}.tmp`;
       fs.writeFileSync(
-        this.filePath,
+        tmp,
         JSON.stringify({ projects: this.projects, jobs: this.jobs }, null, 2),
         'utf-8',
       );
+      fs.renameSync(tmp, this.filePath);
     } catch {
       // Ignore write failures in read-only containers
     }
@@ -411,6 +419,17 @@ export class ProjectStore {
     return this.projects.find((p) => p.id === id);
   }
 
+  recordRevision(project: AnimeProject, action: string, details: string): void {
+    if (!Array.isArray(project.revisions)) project.revisions = [];
+    project.revisions.unshift({
+      id: `rev-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      timestamp: new Date().toISOString(),
+      action,
+      details,
+    });
+    project.revisions = project.revisions.slice(0, 80);
+  }
+
   saveProject(project: AnimeProject): AnimeProject {
     project.updatedAt = new Date().toISOString();
     const index = this.projects.findIndex((p) => p.id === project.id);
@@ -421,6 +440,154 @@ export class ProjectStore {
     }
     this.persist();
     return project;
+  }
+
+  duplicateProject(sourceId: string, newTitle?: string): AnimeProject {
+    const source = this.getProject(sourceId);
+    if (!source) {
+      throw new Error('المشروع الأصلي غير موجود للاستنساخ.');
+    }
+    const clone: AnimeProject = JSON.parse(JSON.stringify(source));
+    const now = new Date().toISOString();
+    clone.id = `proj-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+    clone.title = newTitle?.trim() ? newTitle.trim() : `${source.title} (نسخة)`;
+    clone.createdAt = now;
+    clone.updatedAt = now;
+    this.recordRevision(clone, 'project_duplicated', `تم استنساخ المشروع من "${source.title}".`);
+    return this.saveProject(clone);
+  }
+
+  createSnapshot(projectId: string, label: string): ProjectVersionSnapshot {
+    const project = this.getProject(projectId);
+    if (!project) {
+      throw new Error('المشروع غير موجود.');
+    }
+    const payloadObj = { ...project, snapshots: undefined };
+    const snap: ProjectVersionSnapshot = {
+      id: `snap-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      label: label.trim() || `إصدار محفوظ (${new Date().toLocaleTimeString('ar')})`,
+      createdAt: new Date().toISOString(),
+      summary: `${project.episodes.length} حلقة • ${project.characters.length} شخصية`,
+      projectJsonSnapshot: JSON.stringify(payloadObj),
+    };
+    if (!Array.isArray(project.snapshots)) project.snapshots = [];
+    project.snapshots.unshift(snap);
+    project.snapshots = project.snapshots.slice(0, 20);
+    this.recordRevision(project, 'snapshot_created', `تم حفظ لقطة إصدار: ${snap.label}`);
+    this.saveProject(project);
+    return snap;
+  }
+
+  restoreSnapshot(projectId: string, snapshotId: string): AnimeProject {
+    const project = this.getProject(projectId);
+    if (!project) {
+      throw new Error('المشروع غير موجود.');
+    }
+    const snap = (project.snapshots ?? []).find((s) => s.id === snapshotId);
+    if (!snap) {
+      throw new Error('نقطة الاستعادة المطلوبة غير موجودة.');
+    }
+    const restored = JSON.parse(snap.projectJsonSnapshot) as AnimeProject;
+    restored.snapshots = project.snapshots;
+    this.recordRevision(restored, 'snapshot_restored', `تمت استعادة الإصدار: ${snap.label}`);
+    return this.saveProject(restored);
+  }
+
+  exportProjectBackup(projectId: string): ProjectBackupEnvelope {
+    const project = this.getProject(projectId);
+    if (!project) {
+      throw new Error('المشروع غير موجود.');
+    }
+    return buildVerifiedBackupEnvelope(project);
+  }
+
+  restoreProjectBackup(envelope: ProjectBackupEnvelope): AnimeProject {
+    if (!envelope || envelope.format !== 'HIKAYA-PROJECT-BACKUP-V1' || !envelope.project) {
+      throw new Error('صيغة النسخة الاحتياطية غير صالحة (يجب أن تطابق HIKAYA-PROJECT-BACKUP-V1).');
+    }
+    const recomputed = crypto
+      .createHash('sha256')
+      .update(JSON.stringify(envelope.project))
+      .digest('hex');
+    if (recomputed !== envelope.sha256) {
+      throw new Error('تعذر استعادة النسخة الاحتياطية: فشل التحقق من بصمة التكامل SHA-256 (الملف معدّل أو تالف).');
+    }
+    const cleanProject: AnimeProject = JSON.parse(JSON.stringify(envelope.project));
+    if (!cleanProject.id || !cleanProject.title) {
+      throw new Error('بيانات المشروع داخل النسخة الاحتياطية ناقصة.');
+    }
+    this.recordRevision(
+      cleanProject,
+      'backup_restored',
+      `تمت استعادة المشروع من نسخة احتياطية موثقة (${envelope.sha256.slice(0, 12)}).`,
+    );
+    return this.saveProject(cleanProject);
+  }
+
+  getProjectStorageStats(projectId: string): {
+    projectJsonBytes: number;
+    imagesBytes: number;
+    videosBytes: number;
+    totalBytes: number;
+    imageFilesCount: number;
+    videoFilesCount: number;
+  } {
+    const project = this.getProject(projectId);
+    if (!project) {
+      return {
+        projectJsonBytes: 0,
+        imagesBytes: 0,
+        videosBytes: 0,
+        totalBytes: 0,
+        imageFilesCount: 0,
+        videoFilesCount: 0,
+      };
+    }
+
+    const projectJsonBytes = Buffer.byteLength(JSON.stringify(project), 'utf8');
+    const seenImages = new Set<string>();
+    const collectImg = (url?: string) => {
+      if (url) seenImages.add(path.basename(url));
+    };
+    project.characters.forEach((c) => collectImg(c.referenceImageUrl));
+    project.world.locations.forEach((l) => collectImg(l.referenceImageUrl));
+    project.visualAssets?.forEach((a) => collectImg(a.imageUrl));
+    project.episodes.forEach((ep) =>
+      ep.scenes.forEach((sc) => sc.shots.forEach((sh) => collectImg(sh.generatedImageUrl))),
+    );
+
+    let imagesBytes = 0;
+    let imageFilesCount = 0;
+    for (const fname of seenImages) {
+      const full = path.join(GENERATED_IMAGES_DIR, fname);
+      if (fs.existsSync(full)) {
+        imagesBytes += fs.statSync(full).size;
+        imageFilesCount += 1;
+      }
+    }
+
+    const seenVideos = new Set<string>();
+    project.episodes.forEach((ep) =>
+      (ep.renderedVideos ?? []).forEach((v) => seenVideos.add(path.basename(v.videoUrl))),
+    );
+    let videosBytes = 0;
+    let videoFilesCount = 0;
+    for (const fname of seenVideos) {
+      const full = path.join(GENERATED_VIDEOS_DIR, fname);
+      if (fs.existsSync(full)) {
+        videosBytes += fs.statSync(full).size;
+        videoFilesCount += 1;
+      }
+    }
+
+    return {
+      projectJsonBytes,
+      imagesBytes,
+      videosBytes,
+      totalBytes: projectJsonBytes + imagesBytes + videosBytes,
+      imageFilesCount,
+      videoFilesCount,
+    };
   }
 
   deleteProject(id: string): boolean {
