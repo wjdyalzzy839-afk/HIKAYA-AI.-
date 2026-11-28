@@ -168,7 +168,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <p className="mt-1 text-xs text-slate-400">
               {activeEpisode?.qcReport
                 ? `آخر فحص جودة: ${activeEpisode.qcReport.overallScore}%`
-                : '11 فحصاً قياسياً + إصلاح انتقائي للمشاهد + ZIP/SRT/WebM'}
+                : '13 فحصاً قياسياً + إصلاح انتقائي للمشاهد + MP4/ZIP/SRT'}
             </p>
           </button>
         </div>
@@ -248,7 +248,7 @@ interface NewProjectViewProps {
   geminiConfigured: boolean;
   openaiConfigured: boolean;
   onCreateProject: (payload: {
-    mode: 'gemini' | 'openai' | 'local';
+    mode: 'auto' | 'gemini' | 'openai' | 'local';
     title: string;
     japaneseTitle: string;
     genre: string;
@@ -265,8 +265,8 @@ export const NewProjectView: React.FC<NewProjectViewProps> = ({
   const [japaneseTitle, setJapaneseTitle] = useState('');
   const [genre, setGenre] = useState('خيال تاريخي ومغامرة');
   const [premise, setPremise] = useState('');
-  const [mode, setMode] = useState<'gemini' | 'openai' | 'local'>(
-    geminiConfigured ? 'gemini' : openaiConfigured ? 'openai' : 'local',
+  const [mode, setMode] = useState<'auto' | 'gemini' | 'openai' | 'local'>(
+    geminiConfigured || openaiConfigured ? 'auto' : 'local',
   );
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -293,7 +293,7 @@ export const NewProjectView: React.FC<NewProjectViewProps> = ({
       <div className="border-b border-slate-800/80 pb-4">
         <h2 className="text-2xl font-bold text-slate-100">إنشاء مشروع أنمي جديد</h2>
         <p className="text-sm text-slate-400 mt-1">
-          ابدأ من فكرة قصصية عبر Google Gemini أو OpenAI ChatGPT، أو أنشئ قالباً محلياً يدوياً بدون استدعاء API.
+          ابدأ عبر التحويل التلقائي (Google Gemini / OpenAI ChatGPT)، أو اختر مزوداً محدداً، أو أنشئ قالباً محلياً يدوياً بدون استدعاء API.
         </p>
       </div>
 
@@ -301,8 +301,19 @@ export const NewProjectView: React.FC<NewProjectViewProps> = ({
         <div className="flex flex-wrap items-center gap-2 p-1 bg-slate-900 rounded-lg w-fit">
           <button
             type="button"
+            onClick={() => setMode('auto')}
+            className={`px-3.5 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+              mode === 'auto'
+                ? 'bg-violet-500 text-slate-950'
+                : 'text-slate-300 hover:text-white'
+            }`}
+          >
+            تلقائي (Auto Failover)
+          </button>
+          <button
+            type="button"
             onClick={() => setMode('gemini')}
-            className={`px-4 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+            className={`px-3.5 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
               mode === 'gemini'
                 ? 'bg-sky-500 text-slate-950'
                 : 'text-slate-300 hover:text-white'
@@ -313,7 +324,7 @@ export const NewProjectView: React.FC<NewProjectViewProps> = ({
           <button
             type="button"
             onClick={() => setMode('openai')}
-            className={`px-4 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+            className={`px-3.5 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
               mode === 'openai'
                 ? 'bg-emerald-500 text-slate-950'
                 : 'text-slate-300 hover:text-white'
@@ -324,7 +335,7 @@ export const NewProjectView: React.FC<NewProjectViewProps> = ({
           <button
             type="button"
             onClick={() => setMode('local')}
-            className={`px-4 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+            className={`px-3.5 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
               mode === 'local'
                 ? 'bg-amber-500 text-slate-950'
                 : 'text-slate-300 hover:text-white'
@@ -406,7 +417,9 @@ export const NewProjectView: React.FC<NewProjectViewProps> = ({
                 ? 'جاري بناء المشروع...'
                 : mode === 'local'
                   ? 'إنشاء المشروع محلياً'
-                  : `توليد المسلسل عبر ${mode === 'openai' ? 'OpenAI ChatGPT' : 'Google Gemini'}`}
+                  : mode === 'auto'
+                    ? 'توليد المسلسل عبر التحويل التلقائي (Multi-Provider)'
+                    : `توليد المسلسل عبر ${mode === 'openai' ? 'OpenAI ChatGPT' : 'Google Gemini'}`}
             </span>
           </button>
         </div>

@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 
 export type DefaultAIProviderMode = 'auto' | 'gemini' | 'openai';
 
-// In-memory cryptographic fallback for internal app signing/session tokens (never written to disk)
+// In-memory cryptographic fallback for internal app signing/vault encryption (never written to disk)
 const RUNTIME_SESSION_SECRET = crypto.randomBytes(32).toString('hex');
 
 export const OFFICIAL_OPENAI_BASE_URL = 'https://api.openai.com/v1';
@@ -53,10 +53,14 @@ export function getEnvConfig() {
   const defaultProvider: DefaultAIProviderMode =
     rawDefault === 'gemini' || rawDefault === 'openai' ? rawDefault : 'auto';
 
-  const appSessionSecret = process.env.APP_SESSION_SECRET?.trim() || RUNTIME_SESSION_SECRET;
-  const internalSecretSource: 'env' | 'ephemeral_memory' = process.env.APP_SESSION_SECRET?.trim()
-    ? 'env'
-    : 'ephemeral_memory';
+  const appSessionSecret =
+    process.env.HIKAYA_VAULT_KEY?.trim() ||
+    process.env.APP_SESSION_SECRET?.trim() ||
+    RUNTIME_SESSION_SECRET;
+  const internalSecretSource: 'env' | 'ephemeral_memory' =
+    process.env.HIKAYA_VAULT_KEY?.trim() || process.env.APP_SESSION_SECRET?.trim()
+      ? 'env'
+      : 'ephemeral_memory';
 
   return {
     port,

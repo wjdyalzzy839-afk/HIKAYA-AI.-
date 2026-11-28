@@ -4,6 +4,9 @@ __pycache__/
 node_modules/
 dist/
 data/studio_projects.json
+data/.hikaya_vault.enc.json
+data/studio_providers_state.json
+data/generated/
 .env
 .env.local
 .env.*.local

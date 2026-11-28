@@ -1,6 +1,10 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import JSZip from 'jszip';
-import { buildEpisodeSubtitlesSRT } from './voiceEngine.ts';
+import { GENERATED_IMAGES_DIR } from './imageEngine.ts';
 import type { AnimeProject } from './types.ts';
+import { GENERATED_VIDEOS_DIR } from './videoEngine.ts';
+import { buildEpisodeSubtitlesSRT } from './voiceEngine.ts';
 
 export async function createProjectBundleZip(project: AnimeProject): Promise<Buffer> {
   const zip = new JSZip();
@@ -9,6 +13,26 @@ export async function createProjectBundleZip(project: AnimeProject): Promise<Buf
   zip.file('world_bible.json', JSON.stringify(project.world, null, 2));
   zip.file('characters.json', JSON.stringify(project.characters, null, 2));
   zip.file('continuity.json', JSON.stringify(project.continuity, null, 2));
+
+  const imagesFolder = zip.folder('images');
+  if (imagesFolder) {
+    for (const ch of project.characters) {
+      if (ch.referenceImageUrl) {
+        const file = path.join(GENERATED_IMAGES_DIR, path.basename(ch.referenceImageUrl));
+        if (fs.existsSync(file)) {
+          imagesFolder.file(`char_${ch.id}.png`, fs.readFileSync(file));
+        }
+      }
+    }
+    for (const loc of project.world.locations) {
+      if (loc.referenceImageUrl) {
+        const file = path.join(GENERATED_IMAGES_DIR, path.basename(loc.referenceImageUrl));
+        if (fs.existsSync(file)) {
+          imagesFolder.file(`loc_${loc.id}.png`, fs.readFileSync(file));
+        }
+      }
+    }
+  }
 
   const episodesFolder = zip.folder('episodes');
   if (episodesFolder) {
@@ -25,16 +49,46 @@ export async function createProjectBundleZip(project: AnimeProject): Promise<Buf
         epFolder.file('qc_report.json', JSON.stringify(ep.qcReport, null, 2));
       }
 
-      const audioFolder = epFolder.folder('audio_wav');
+      const audioFolder = epFolder.folder('audio');
       if (audioFolder) {
         for (const scene of ep.scenes) {
           for (const d of scene.dialogues) {
             if (d.audioBase64) {
+              const ext =
+                d.audioMimeType?.includes('mp3') || d.audioMimeType?.includes('mpeg')
+                  ? 'mp3'
+                  : 'wav';
               audioFolder.file(
-                `scene_${scene.sceneNumber}_${d.id}.wav`,
+                `scene_${scene.sceneNumber}_${d.id}.${ext}`,
                 Buffer.from(d.audioBase64, 'base64'),
               );
             }
+          }
+        }
+      }
+
+      if (imagesFolder) {
+        for (const scene of ep.scenes) {
+          for (const shot of scene.shots) {
+            if (shot.generatedImageUrl) {
+              const file = path.join(GENERATED_IMAGES_DIR, path.basename(shot.generatedImageUrl));
+              if (fs.existsSync(file)) {
+                imagesFolder.file(
+                  `S${ep.episodeNumber}_scene${scene.sceneNumber}_shot${shot.shotNumber}.png`,
+                  fs.readFileSync(file),
+                );
+              }
+            }
+          }
+        }
+      }
+
+      const videosFolder = epFolder.folder('videos');
+      if (videosFolder && ep.renderedVideos) {
+        for (const vid of ep.renderedVideos) {
+          const full = path.join(GENERATED_VIDEOS_DIR, path.basename(vid.videoUrl));
+          if (fs.existsSync(full)) {
+            videosFolder.file(path.basename(full), fs.readFileSync(full));
           }
         }
       }

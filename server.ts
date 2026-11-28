@@ -11,8 +11,9 @@ import { KnowledgeQA } from './src/hikaya/qaEngine.ts';
 import { sourceQualityReport } from './src/hikaya/sourceQuality.ts';
 import { HikayaTokenizer } from './src/hikaya/tokenizer.ts';
 import {
-  runUnifiedAI,
-  testProvidersConnection,
+  resumePausedTask,
+  runMultiProviderWithFailover,
+  testProviderConnection,
   type AIProviderChoice,
   type AITaskType,
 } from './src/studio/aiRouter.ts';
@@ -20,18 +21,22 @@ import { ContinuityEngine } from './src/studio/continuityEngine.ts';
 import { getEnvConfig, getSafeEnvStatus } from './src/studio/envConfig.ts';
 import { createProjectBundleZip } from './src/studio/exportEngine.ts';
 import { isGeminiConfigured } from './src/studio/geminiClient.ts';
+import { GENERATED_IMAGES_DIR, generateStudioImageAsset } from './src/studio/imageEngine.ts';
 import { generateVisemeTimeline } from './src/studio/lipSyncEngine.ts';
 import { isOpenAIConfigured } from './src/studio/openaiClient.ts';
+import { executeResumableAnimePipeline } from './src/studio/pipelineOrchestrator.ts';
 import { buildPhase1AuditReport, ProjectStore } from './src/studio/projectStore.ts';
 import { AIProviderManager } from './src/studio/providerManager.ts';
+import { providerVault } from './src/studio/providerVault.ts';
 import { QualityControlEngine } from './src/studio/qcEngine.ts';
 import {
   generateEpisodeWithGemini,
   generateSeriesFromPremise,
   repairSceneWithGemini,
 } from './src/studio/storyEngine.ts';
-import type { AnimeProject } from './src/studio/types.ts';
-import { buildEpisodeSubtitlesSRT, synthesizeJapaneseDialogue } from './src/studio/voiceEngine.ts';
+import type { AnimeProject, ManagedProviderId } from './src/studio/types.ts';
+import { GENERATED_VIDEOS_DIR, renderAnimeVideoMP4 } from './src/studio/videoEngine.ts';
+import { buildEpisodeSubtitlesSRT, synthesizeDialogueVoice } from './src/studio/voiceEngine.ts';
 
 const envConfig = getEnvConfig();
 const PORT = envConfig.port;
@@ -88,31 +93,48 @@ async function startServer(): Promise<void> {
     res.json({
       env: getSafeEnvStatus(),
       providers: providerManager.listProviders(),
+      managedProviders: providerVault.listProviderSummaries(),
+      priority: providerVault.getPrioritySettings(),
     });
   });
 
+  const allowedTasks = new Set<AITaskType>([
+    'analyze',
+    'write',
+    'rewrite',
+    'summarize',
+    'generate',
+    'review',
+    'code',
+    'chat',
+  ]);
+
   app.post('/api/ai/run', async (req, res) => {
-    const { provider, task, prompt, data, systemInstruction } = req.body ?? {};
+    const { provider, task, prompt, data, systemInstruction, idempotencyKey, allowFailover } =
+      req.body ?? {};
     if (typeof prompt !== 'string' || !prompt.trim()) {
       res.status(400).json({ error: 'يرجى إدخال النص أو الطلب المطلوب معالجته.' });
       return;
     }
 
-    const allowedTasks = new Set(['analyze', 'write', 'rewrite', 'summarize', 'generate', 'chat']);
     const validTask: AITaskType = allowedTasks.has(task) ? task : 'chat';
     const validProvider: AIProviderChoice =
-      provider === 'openai' || provider === 'gemini' || provider === 'both' ? provider : 'auto';
+      provider === 'openai' || provider === 'gemini' || provider === 'both'
+        ? provider
+        : 'auto';
 
-    const result = await runUnifiedAI({
+    const result = await runMultiProviderWithFailover({
       provider: validProvider,
       task: validTask,
       prompt: prompt.trim(),
       data,
       systemInstruction: typeof systemInstruction === 'string' ? systemInstruction : undefined,
+      idempotencyKey: typeof idempotencyKey === 'string' ? idempotencyKey : undefined,
+      allowFailover: typeof allowFailover === 'boolean' ? allowFailover : true,
     });
 
     const anyOk = result.results.some((r) => r.ok);
-    const statusCode = anyOk ? 200 : result.results[0]?.statusCode ?? 503;
+    const statusCode = anyOk ? 200 : result.results[result.results.length - 1]?.statusCode ?? 503;
     res.status(statusCode).json(result);
   });
 
@@ -122,13 +144,13 @@ async function startServer(): Promise<void> {
       res.status(400).json({ error: 'يرجى إدخال النص المطلوب إرساله إلى OpenAI.' });
       return;
     }
-    const allowedTasks = new Set(['analyze', 'write', 'rewrite', 'summarize', 'generate', 'chat']);
-    const result = await runUnifiedAI({
+    const result = await runMultiProviderWithFailover({
       provider: 'openai',
       task: allowedTasks.has(task) ? task : 'chat',
       prompt: prompt.trim(),
       data,
       systemInstruction: typeof systemInstruction === 'string' ? systemInstruction : undefined,
+      allowFailover: false,
     });
     const first = result.results[0];
     res.status(first?.ok ? 200 : first?.statusCode ?? 503).json(first);
@@ -140,23 +162,209 @@ async function startServer(): Promise<void> {
       res.status(400).json({ error: 'يرجى إدخال النص المطلوب إرساله إلى Gemini.' });
       return;
     }
-    const allowedTasks = new Set(['analyze', 'write', 'rewrite', 'summarize', 'generate', 'chat']);
-    const result = await runUnifiedAI({
+    const result = await runMultiProviderWithFailover({
       provider: 'gemini',
       task: allowedTasks.has(task) ? task : 'chat',
       prompt: prompt.trim(),
       data,
       systemInstruction: typeof systemInstruction === 'string' ? systemInstruction : undefined,
+      allowFailover: false,
     });
     const first = result.results[0];
     res.status(first?.ok ? 200 : first?.statusCode ?? 503).json(first);
   });
 
   app.post('/api/ai/test', async (req, res) => {
+    const rawTarget = req.body?.target;
     const target =
-      req.body?.target === 'openai' || req.body?.target === 'gemini' ? req.body.target : 'both';
-    const report = await testProvidersConnection(target);
+      rawTarget === 'openai' || rawTarget === 'gemini' || rawTarget === 'both'
+        ? rawTarget
+        : 'both';
+    const report = await testProviderConnection(target);
     res.json(report);
+  });
+
+  // AI PROVIDERS MANAGEMENT & PRIORITY FAILOVER ROUTES (keys masked; never returned in plaintext)
+  const validManagedId = (id: string): id is ManagedProviderId =>
+    id === 'gemini' || id === 'openai';
+
+  app.get('/api/providers/management', (_req, res) => {
+    res.json({
+      providers: providerVault.listProviderSummaries(),
+      priority: providerVault.getPrioritySettings(),
+      auditLogs: providerVault.listAuditLogs(),
+      pausedTasks: providerVault.listPausedTasks(),
+      pipelineRuns: providerVault.listPipelineRuns(),
+    });
+  });
+
+  app.put('/api/providers/management/:providerId/key', (req, res) => {
+    const { providerId } = req.params;
+    if (!validManagedId(providerId)) {
+      res.status(400).json({ error: 'معرّف المزود غير صالح.' });
+      return;
+    }
+    const apiKey = typeof req.body?.apiKey === 'string' ? req.body.apiKey.trim() : '';
+    if (!apiKey) {
+      res.status(400).json({ error: 'يرجى إدخال مفتاح API صالح.' });
+      return;
+    }
+    try {
+      const summary = providerVault.setProviderKey(providerId, apiKey);
+      res.json({ provider: summary });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'تعذر حفظ المفتاح.' });
+    }
+  });
+
+  app.delete('/api/providers/management/:providerId/key', (req, res) => {
+    const { providerId } = req.params;
+    if (!validManagedId(providerId)) {
+      res.status(400).json({ error: 'معرّف المزود غير صالح.' });
+      return;
+    }
+    const summary = providerVault.deleteProviderKey(providerId);
+    res.json({ provider: summary });
+  });
+
+  app.patch('/api/providers/management/:providerId', (req, res) => {
+    const { providerId } = req.params;
+    if (!validManagedId(providerId)) {
+      res.status(400).json({ error: 'معرّف المزود غير صالح.' });
+      return;
+    }
+    const summary = providerVault.updateProviderConfig(providerId, {
+      enabled: typeof req.body?.enabled === 'boolean' ? req.body.enabled : undefined,
+      selectedModel:
+        typeof req.body?.selectedModel === 'string' ? req.body.selectedModel : undefined,
+    });
+    res.json({ provider: summary });
+  });
+
+  app.post('/api/providers/management/:providerId/test', async (req, res) => {
+    const { providerId } = req.params;
+    if (!validManagedId(providerId)) {
+      res.status(400).json({ error: 'معرّف المزود غير صالح.' });
+      return;
+    }
+    const report = await testProviderConnection(providerId);
+    res.json({
+      testResult: report.results[0],
+      provider: providerVault.getProviderSummary(providerId),
+    });
+  });
+
+  app.put('/api/providers/priority', (req, res) => {
+    const updated = providerVault.updatePrioritySettings(req.body ?? {});
+    res.json({ priority: updated });
+  });
+
+  app.post('/api/ai/paused/:taskId/resume', async (req, res) => {
+    try {
+      const result = await resumePausedTask(req.params.taskId);
+      const anyOk = result.results.some((r) => r.ok);
+      res.status(anyOk ? 200 : 503).json({
+        result,
+        pausedTasks: providerVault.listPausedTasks(),
+        auditLogs: providerVault.listAuditLogs(),
+      });
+    } catch (err: any) {
+      res.status(404).json({ error: err?.message || 'تعذر استئناف المهمة.' });
+    }
+  });
+
+  app.post('/api/studio/projects/:id/pipeline/run', async (req, res) => {
+    const project = projectStore.getProject(req.params.id);
+    if (!project) {
+      res.status(404).json({ error: 'المشروع غير موجود.' });
+      return;
+    }
+    const { episodeId, generateAiImages, generateVoiceAudio, subtitleLang, renderVideo } =
+      req.body ?? {};
+    const run = await executeResumableAnimePipeline(project, undefined, {
+      continuityEngine,
+      episodeId: typeof episodeId === 'string' ? episodeId : undefined,
+      generateAiImages: Boolean(generateAiImages),
+      generateVoiceAudio: Boolean(generateVoiceAudio),
+      subtitleLang:
+        subtitleLang === 'en' || subtitleLang === 'ja' || subtitleLang === 'none'
+          ? subtitleLang
+          : 'ar',
+      renderVideo: renderVideo !== false,
+    });
+    projectStore.saveProject(project);
+    res.status(run.status === 'completed' ? 200 : 202).json({
+      run,
+      project,
+      auditLogs: providerVault.listAuditLogs(),
+      providers: providerVault.listProviderSummaries(),
+    });
+  });
+
+  app.post('/api/studio/pipeline/:runId/resume', async (req, res) => {
+    const existing = providerVault.getPipelineRun(req.params.runId);
+    if (!existing) {
+      res.status(404).json({ error: 'جلسة الإنتاج غير موجودة.' });
+      return;
+    }
+    const project = projectStore.getProject(existing.projectId);
+    if (!project) {
+      res.status(404).json({ error: 'المشروع المرتبط غير موجود.' });
+      return;
+    }
+    const { generateAiImages, generateVoiceAudio, subtitleLang, renderVideo } = req.body ?? {};
+    const run = await executeResumableAnimePipeline(project, existing, {
+      continuityEngine,
+      generateAiImages: Boolean(generateAiImages),
+      generateVoiceAudio: Boolean(generateVoiceAudio),
+      subtitleLang:
+        subtitleLang === 'en' || subtitleLang === 'ja' || subtitleLang === 'none'
+          ? subtitleLang
+          : 'ar',
+      renderVideo: renderVideo !== false,
+    });
+    projectStore.saveProject(project);
+    res.status(run.status === 'completed' ? 200 : 202).json({
+      run,
+      project,
+      auditLogs: providerVault.listAuditLogs(),
+      providers: providerVault.listProviderSummaries(),
+    });
+  });
+
+  app.post('/api/studio/pipeline/:runId/retry-stage', async (req, res) => {
+    const existing = providerVault.getPipelineRun(req.params.runId);
+    if (!existing) {
+      res.status(404).json({ error: 'جلسة الإنتاج غير موجودة.' });
+      return;
+    }
+    const project = projectStore.getProject(existing.projectId);
+    if (!project) {
+      res.status(404).json({ error: 'المشروع المرتبط غير موجود.' });
+      return;
+    }
+    const stageIndex =
+      typeof req.body?.stageIndex === 'number' ? req.body.stageIndex : existing.currentStageIndex;
+    const run = await executeResumableAnimePipeline(project, existing, {
+      continuityEngine,
+      retryStageIndex: stageIndex,
+      generateAiImages: Boolean(req.body?.generateAiImages),
+      generateVoiceAudio: Boolean(req.body?.generateVoiceAudio),
+      subtitleLang:
+        req.body?.subtitleLang === 'en' ||
+        req.body?.subtitleLang === 'ja' ||
+        req.body?.subtitleLang === 'none'
+          ? req.body.subtitleLang
+          : 'ar',
+      renderVideo: req.body?.renderVideo !== false,
+    });
+    projectStore.saveProject(project);
+    res.status(run.status === 'completed' ? 200 : 202).json({
+      run,
+      project,
+      auditLogs: providerVault.listAuditLogs(),
+      providers: providerVault.listProviderSummaries(),
+    });
   });
 
   app.get('/api/audit', (_req, res) => {
@@ -169,6 +377,7 @@ async function startServer(): Promise<void> {
       openaiConfigured: isOpenAIConfigured(),
       env: getSafeEnvStatus(),
       providers: providerManager.listProviders(),
+      managedProviders: providerVault.listProviderSummaries(),
     });
   });
 
@@ -284,7 +493,7 @@ async function startServer(): Promise<void> {
   app.post('/api/studio/projects', async (req, res) => {
     const { mode, premise, genre, title, japaneseTitle, aiProvider } = req.body ?? {};
 
-    if (mode === 'gemini' || mode === 'openai' || mode === 'ai') {
+    if (mode === 'auto' || mode === 'gemini' || mode === 'openai' || mode === 'ai') {
       if (!premise || !String(premise).trim()) {
         res.status(400).json({ error: 'يرجى كتابة الفكرة الأساسية للأنمي.' });
         return;
@@ -653,6 +862,181 @@ async function startServer(): Promise<void> {
     res.json({ report, episode });
   });
 
+  // Safe Media Serving Routes (generated images & rendered FFmpeg MP4 videos)
+  app.get('/api/media/images/:filename', (req, res) => {
+    const safeName = path.basename(req.params.filename);
+    const full = path.join(GENERATED_IMAGES_DIR, safeName);
+    if (!fs.existsSync(full)) {
+      res.status(404).json({ error: 'الصورة غير موجودة.' });
+      return;
+    }
+    res.sendFile(full);
+  });
+
+  app.get('/api/media/videos/:filename', (req, res) => {
+    const safeName = path.basename(req.params.filename);
+    const full = path.join(GENERATED_VIDEOS_DIR, safeName);
+    if (!fs.existsSync(full)) {
+      res.status(404).json({ error: 'ملف الفيديو غير موجود.' });
+      return;
+    }
+    res.sendFile(full);
+  });
+
+  // Real AI Image Generation (Gemini Image / OpenAI Image with character consistency & failover)
+  app.post('/api/studio/projects/:id/images/generate', async (req, res) => {
+    const project = projectStore.getProject(req.params.id);
+    if (!project) {
+      res.status(404).json({ error: 'المشروع غير موجود.' });
+      return;
+    }
+    const { targetType, targetId, episodeId, sceneId, prompt, preferredProvider } = req.body ?? {};
+    const validType: 'character' | 'location' | 'shot' =
+      targetType === 'character' || targetType === 'location' ? targetType : 'shot';
+
+    let finalPrompt = String(prompt || '').trim();
+    let presentCharIds: string[] = [];
+
+    if (validType === 'character') {
+      const ch = project.characters.find((c) => c.id === targetId);
+      if (!ch) {
+        res.status(404).json({ error: 'الشخصية غير موجودة.' });
+        return;
+      }
+      presentCharIds = [ch.id];
+      if (!finalPrompt) {
+        finalPrompt = `Anime character reference sheet of ${ch.name} (${ch.japaneseName}): ${ch.appearance}, ${ch.face}, hair ${ch.hair}, eyes ${ch.eyeColor}, outfit ${ch.outfit}. Front and upper body clear view.`;
+      }
+    } else if (validType === 'location') {
+      const loc = project.world.locations.find((l) => l.id === targetId);
+      if (!loc) {
+        res.status(404).json({ error: 'الموقع غير موجود.' });
+        return;
+      }
+      if (!finalPrompt) {
+        finalPrompt = `Anime environment background art: ${loc.name} (${loc.type}). ${loc.description}. Lighting: ${loc.lightingMood}.`;
+      }
+    } else {
+      const ep = project.episodes.find((e) => e.id === episodeId) ?? project.episodes[0];
+      const sc = ep?.scenes.find((s) => s.id === sceneId);
+      const shot = sc?.shots.find((sh) => sh.id === targetId);
+      if (!sc || !shot) {
+        res.status(404).json({ error: 'اللقطة غير موجودة.' });
+        return;
+      }
+      presentCharIds = sc.presentCharacterIds;
+      if (!finalPrompt) {
+        finalPrompt = `${shot.imagePrompt}. Shot type: ${shot.shotType}. Lighting: ${shot.lighting}. Background: ${shot.backgroundDesc}. Action: ${shot.characterActions}.`;
+      }
+    }
+
+    const job = projectStore.createJob(
+      project.id,
+      `AI Image Generation (${validType})`,
+      'gemini_api',
+      `توليد صورة أنمي حقيقية لـ ${targetId}`,
+      'running',
+    );
+
+    try {
+      const img = await generateStudioImageAsset({
+        project,
+        targetType: validType,
+        targetId: String(targetId),
+        prompt: finalPrompt,
+        presentCharacterIds: presentCharIds,
+        preferredProvider:
+          preferredProvider === 'gemini' || preferredProvider === 'openai'
+            ? preferredProvider
+            : 'auto',
+      });
+
+      if (validType === 'character') {
+        const ch = project.characters.find((c) => c.id === targetId);
+        if (ch) ch.referenceImageUrl = img.imageUrl;
+      } else if (validType === 'location') {
+        const loc = project.world.locations.find((l) => l.id === targetId);
+        if (loc) loc.referenceImageUrl = img.imageUrl;
+      } else {
+        const ep = project.episodes.find((e) => e.id === episodeId) ?? project.episodes[0];
+        const sc = ep?.scenes.find((s) => s.id === sceneId);
+        const shot = sc?.shots.find((sh) => sh.id === targetId);
+        if (shot) shot.generatedImageUrl = img.imageUrl;
+      }
+
+      projectStore.saveProject(project);
+      projectStore.updateJob(
+        job.id,
+        'completed',
+        `تم توليد الصورة عبر ${img.providerUsed.toUpperCase()} (${img.modelUsed}).`,
+      );
+      res.json({ image: img, project });
+    } catch (err: any) {
+      projectStore.updateJob(job.id, 'failed', err?.message || 'فشل توليد الصورة.');
+      res.status(502).json({ error: err?.message || 'تعذر توليد الصورة عبر مزودي الذكاء الاصطناعي.' });
+    }
+  });
+
+  // Real Server-side FFmpeg MP4 Video Renderer (single scene OR full episode)
+  app.post('/api/studio/projects/:id/episodes/:epId/render-video', (req, res) => {
+    const project = projectStore.getProject(req.params.id);
+    if (!project) {
+      res.status(404).json({ error: 'المشروع غير موجود.' });
+      return;
+    }
+    const episode = project.episodes.find((ep) => ep.id === req.params.epId);
+    if (!episode) {
+      res.status(404).json({ error: 'الحلقة غير موجودة.' });
+      return;
+    }
+
+    const { sceneId, subtitleLang } = req.body ?? {};
+    const validSub: 'ar' | 'en' | 'ja' | 'none' =
+      subtitleLang === 'en' || subtitleLang === 'ja' || subtitleLang === 'none'
+        ? subtitleLang
+        : 'ar';
+
+    const job = projectStore.createJob(
+      project.id,
+      sceneId ? 'FFmpeg Scene Video Render' : 'FFmpeg Episode Video Render',
+      'local',
+      sceneId
+        ? `تصيير فيديو المشهد إلى MP4 (${validSub})`
+        : `تصيير فيديو الحلقة ${episode.episodeNumber} بالكامل إلى MP4 (${validSub})`,
+      'running',
+    );
+
+    try {
+      const video = renderAnimeVideoMP4({
+        project,
+        episode,
+        sceneId: typeof sceneId === 'string' && sceneId.trim() ? sceneId.trim() : undefined,
+        subtitleLang: validSub,
+      });
+
+      episode.renderedVideos = [
+        ...(episode.renderedVideos ?? []).filter(
+          (v) => !(v.scope === video.scope && v.sceneId === video.sceneId),
+        ),
+        video,
+      ];
+      if (episode.status === 'planning' || episode.status === 'scripted') {
+        episode.status = 'in_production';
+      }
+      episode.qcReport = qcEngine.evaluateEpisode(project, episode);
+      projectStore.saveProject(project);
+      projectStore.updateJob(
+        job.id,
+        'completed',
+        `تم تصيير ${video.fileName} (${video.durationSec} ث، ${video.width}x${video.height}) بنجاح.`,
+      );
+      res.json({ video, episode, project });
+    } catch (err: any) {
+      projectStore.updateJob(job.id, 'failed', err?.message || 'فشل تصيير الفيديو.');
+      res.status(500).json({ error: err?.message || 'تعذر تصيير الفيديو عبر FFmpeg.' });
+    }
+  });
+
   app.post('/api/studio/projects/:id/episodes/:epId/tts', async (req, res) => {
     const project = projectStore.getProject(req.params.id);
     if (!project) {
@@ -665,7 +1049,7 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    const { sceneId, dialogueId } = req.body ?? {};
+    const { sceneId, dialogueId, language, preferredProvider } = req.body ?? {};
     const scene = episode.scenes.find((s) => s.id === sceneId);
     const dialogue = scene?.dialogues.find((d) => d.id === dialogueId);
     if (!scene || !dialogue) {
@@ -673,41 +1057,63 @@ async function startServer(): Promise<void> {
       return;
     }
 
+    const validLang: 'ja' | 'ar' | 'en' =
+      language === 'ar' || language === 'en' ? language : 'ja';
+    const textToSpeak =
+      validLang === 'ar'
+        ? dialogue.arabicSubtitle || dialogue.japaneseText
+        : validLang === 'en'
+          ? dialogue.englishSubtitle || dialogue.japaneseText
+          : dialogue.japaneseText;
+
     const character = project.characters.find((c) => c.id === dialogue.characterId);
     const voiceName = character?.voiceProfile.geminiVoiceName ?? 'Charon';
 
     const job = projectStore.createJob(
       project.id,
-      'Japanese Voice TTS (Gemini 3.8)',
+      `Multilingual Voice TTS (${validLang.toUpperCase()})`,
       'gemini_api',
-      `توليد صوت ياباني للشخصية ${dialogue.characterName}`,
+      `توليد صوت (${validLang}) للشخصية ${dialogue.characterName}`,
       'running',
     );
 
     try {
-      const tts = await synthesizeJapaneseDialogue(
-        dialogue.japaneseText,
+      const tts = await synthesizeDialogueVoice({
+        text: textToSpeak,
+        language: validLang,
         voiceName,
-        dialogue.emotion,
-      );
+        emotion: dialogue.emotion,
+        preferredProvider:
+          preferredProvider === 'gemini' || preferredProvider === 'openai'
+            ? preferredProvider
+            : 'auto',
+      });
       dialogue.audioBase64 = tts.audioBase64;
       dialogue.audioMimeType = tts.mimeType;
       dialogue.visemes = generateVisemeTimeline(
-        dialogue.romaji || dialogue.japaneseText,
+        validLang === 'ja' ? dialogue.romaji || dialogue.japaneseText : textToSpeak,
         dialogue.durationSec,
         dialogue.emotion,
       );
       projectStore.saveProject(project);
-      projectStore.updateJob(job.id, 'completed', `تم توليد صوت WAV ياباني (${voiceName}).`);
+      projectStore.updateJob(
+        job.id,
+        'completed',
+        `تم توليد الصوت (${validLang}) عبر ${tts.providerUsed.toUpperCase()} (${voiceName}).`,
+      );
       res.json({
         dialogueId: dialogue.id,
         audioBase64: tts.audioBase64,
         mimeType: tts.mimeType,
+        language: tts.language,
+        providerUsed: tts.providerUsed,
+        modelUsed: tts.modelUsed,
+        failoverUsed: tts.failoverUsed,
         visemes: dialogue.visemes,
       });
     } catch (err: any) {
       projectStore.updateJob(job.id, 'failed', err?.message || 'فشل توليد الصوت.');
-      res.status(502).json({ error: err?.message || 'تعذر توليد الصوت عبر Gemini TTS.' });
+      res.status(502).json({ error: err?.message || 'تعذر توليد الصوت عبر Gemini/OpenAI TTS.' });
     }
   });
 

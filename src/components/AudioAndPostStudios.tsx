@@ -32,6 +32,8 @@ export const VoiceStudioView: React.FC<AudioPostProps> = ({
   onRefreshProject,
 }) => {
   const [loadingLineId, setLoadingLineId] = useState<string | null>(null);
+  const [language, setLanguage] = useState<'ja' | 'ar' | 'en'>('ja');
+  const [preferredProvider, setPreferredProvider] = useState<'auto' | 'gemini' | 'openai'>('auto');
   const [error, setError] = useState<string | null>(null);
 
   const generateVoice = async (sceneId: string, dialogueId: string) => {
@@ -43,7 +45,7 @@ export const VoiceStudioView: React.FC<AudioPostProps> = ({
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ sceneId, dialogueId }),
+          body: JSON.stringify({ sceneId, dialogueId, language, preferredProvider }),
         },
       );
       const data = await res.json();
@@ -71,7 +73,7 @@ export const VoiceStudioView: React.FC<AudioPostProps> = ({
       );
       onRefreshProject({ ...project, episodes: nextEps });
     } catch (err: any) {
-      setError(err?.message || 'تعذر توليد الصوت الياباني.');
+      setError(err?.message || 'تعذر توليد الصوت عبر مزودي TTS.');
     } finally {
       setLoadingLineId(null);
     }
@@ -79,11 +81,34 @@ export const VoiceStudioView: React.FC<AudioPostProps> = ({
 
   return (
     <div className="space-y-6">
-      <div className="border-b border-slate-800/80 pb-4">
-        <h2 className="text-2xl font-bold text-slate-100">استوديو الصوت الياباني والترجمة (Voice Studio)</h2>
-        <p className="text-sm text-slate-400">
-          توليد أداء صوتي ياباني حقيقي (WAV) عبر Gemini 3.8 Flash Lite TTS لكل شخصية مع الحفاظ على هويتها الصوتية.
-        </p>
+      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800/80 pb-4">
+        <div>
+          <h2 className="text-2xl font-bold text-slate-100">استوديو الصوت متعدد اللغات (Voice Studio)</h2>
+          <p className="text-sm text-slate-400">
+            توليد أداء صوتي باليابانية أو العربية أو الإنجليزية عبر Gemini TTS وOpenAI TTS مع التحويل التلقائي وثبات صوت الشخصية.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <select
+            value={language}
+            onChange={(e) => setLanguage(e.target.value as 'ja' | 'ar' | 'en')}
+            className="rounded border border-slate-700 bg-slate-950 px-3 py-1.5 text-slate-200"
+          >
+            <option value="ja">اليابانية (Japanese)</option>
+            <option value="ar">العربية (Arabic)</option>
+            <option value="en">الإنجليزية (English)</option>
+          </select>
+          <select
+            value={preferredProvider}
+            onChange={(e) => setPreferredProvider(e.target.value as 'auto' | 'gemini' | 'openai')}
+            className="rounded border border-slate-700 bg-slate-950 px-3 py-1.5 text-slate-200"
+          >
+            <option value="auto">تلقائي (Gemini ↔ OpenAI)</option>
+            <option value="gemini">Gemini TTS</option>
+            <option value="openai">OpenAI TTS</option>
+          </select>
+        </div>
       </div>
 
       {error && (
@@ -132,8 +157,8 @@ export const VoiceStudioView: React.FC<AudioPostProps> = ({
                           {loadingLineId === dlg.id
                             ? 'جاري التوليد...'
                             : dlg.audioBase64
-                              ? 'إعادة التوليد'
-                              : 'توليد صوت ياباني'}
+                              ? `إعادة التوليد (${language.toUpperCase()})`
+                              : `توليد صوت (${language.toUpperCase()})`}
                         </span>
                       </button>
                     </div>
@@ -325,18 +350,62 @@ export const AudioStudioView: React.FC<{ project: AnimeProject; activeEpisode: E
   );
 };
 
-export const EditingStudioView: React.FC<{ project: AnimeProject; activeEpisode: Episode }> = ({
-  project,
-  activeEpisode,
-}) => {
+export const EditingStudioView: React.FC<{
+  project: AnimeProject;
+  activeEpisode: Episode;
+  onRefreshProject?: (updated: AnimeProject) => void;
+}> = ({ project, activeEpisode, onRefreshProject }) => {
+  const [rendering, setRendering] = useState(false);
+  const [renderInfo, setRenderInfo] = useState<string | null>(null);
+
+  const renderEpisodeMp4 = async () => {
+    setRendering(true);
+    setRenderInfo(null);
+    try {
+      const res = await fetch(
+        `/api/studio/projects/${project.id}/episodes/${activeEpisode.id}/render-video`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ subtitleLang: 'ar' }),
+        },
+      );
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'فشل تصيير الفيديو.');
+      if (data.project && onRefreshProject) onRefreshProject(data.project);
+      setRenderInfo(`تم تصيير فيديو الحلقة الكامل (${data.video?.fileName}) بنجاح.`);
+    } catch (err: any) {
+      setRenderInfo(err?.message || 'فشل تصيير الفيديو.');
+    } finally {
+      setRendering(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
-      <div className="border-b border-slate-800/80 pb-4">
-        <h2 className="text-2xl font-bold text-slate-100">استوديو المونتاج والخط الزمني (Editing Studio)</h2>
-        <p className="text-sm text-slate-400">
-          دمج اللقطات والحوار الياباني والترجمة العربية والمؤثرات الصوتية ومعاينة الحلقة النهائية وتسجيلها بصيغة WebM.
-        </p>
+      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800/80 pb-4">
+        <div>
+          <h2 className="text-2xl font-bold text-slate-100">استوديو المونتاج والخط الزمني (Editing Studio)</h2>
+          <p className="text-sm text-slate-400">
+            دمج اللقطات والحوار والترجمة والمؤثرات الصوتية ومعاينة الحلقة النهائية وتصييرها بصيغة MP4 أو WebM.
+          </p>
+        </div>
+        <button
+          type="button"
+          disabled={rendering}
+          onClick={() => void renderEpisodeMp4()}
+          className="inline-flex items-center gap-2 rounded-md bg-amber-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-50 whitespace-nowrap shrink-0"
+        >
+          <Play className="w-3.5 h-3.5" />
+          <span>{rendering ? 'جاري تصيير MP4...' : 'تصيير الحلقة النهائية (FFmpeg MP4)'}</span>
+        </button>
       </div>
+
+      {renderInfo && (
+        <div className="rounded-md border border-sky-500/40 bg-sky-500/10 px-4 py-2.5 text-xs text-sky-200">
+          {renderInfo}
+        </div>
+      )}
 
       <AnimePlayerCanvas project={project} episode={activeEpisode} />
 
@@ -468,7 +537,7 @@ export const QualityControlView: React.FC<AudioPostProps> = ({
         <div>
           <h2 className="text-2xl font-bold text-slate-100">مراقبة الجودة والاستمرارية (Quality Control)</h2>
           <p className="text-sm text-slate-400">
-            فحص 11 معياراً إنتاجياً واكتشاف التناقضات الزمنية والتسرب المعرفي وإعادة إنتاج المشاهد المعطوبة انتقائياً.
+            فحص 13 معياراً إنتاجياً واكتشاف التناقضات الزمنية والتسرب المعرفي وسلامة ملفات الفيديو والصور وإعادة إنتاج المشاهد المعطوبة انتقائياً.
           </p>
         </div>
 

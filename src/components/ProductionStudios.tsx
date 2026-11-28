@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Camera, Lock, Plus, Save } from 'lucide-react';
+import { Camera, Download, Film, Image as ImageIcon, Plus, Save, Sparkles } from 'lucide-react';
 import type { AnimeProject, Episode } from '../studio/types.ts';
 import { AnimePlayerCanvas } from './AnimePlayerCanvas.tsx';
 import { CharacterSheetSVG } from './CharacterSheetSVG.tsx';
@@ -282,29 +282,82 @@ export const StoryboardStudioView: React.FC<ProductionProps> = ({
   );
 };
 
-export const ImageStudioView: React.FC<{ project: AnimeProject; activeEpisode: Episode }> = ({
-  project,
-  activeEpisode,
-}) => {
+export const ImageStudioView: React.FC<{
+  project: AnimeProject;
+  activeEpisode: Episode;
+  onRefreshProject?: (updated: AnimeProject) => void;
+}> = ({ project, activeEpisode, onRefreshProject }) => {
   const [selectedCharIdx, setSelectedCharIdx] = useState(0);
   const [expr, setExpr] = useState<'neutral' | 'angry' | 'sad' | 'happy' | 'fear'>('neutral');
+  const [preferredProvider, setPreferredProvider] = useState<'auto' | 'gemini' | 'openai'>('auto');
+  const [generatingKey, setGeneratingKey] = useState<string | null>(null);
+  const [statusMsg, setStatusMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const char = project.characters[selectedCharIdx] ?? project.characters[0];
+
+  const generateRealImage = async (params: {
+    targetType: 'character' | 'location' | 'shot';
+    targetId: string;
+    sceneId?: string;
+    prompt?: string;
+  }) => {
+    setGeneratingKey(params.targetId);
+    setStatusMsg(null);
+    try {
+      const res = await fetch(`/api/studio/projects/${project.id}/images/generate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...params,
+          episodeId: activeEpisode.id,
+          preferredProvider,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'تعذر توليد الصورة.');
+      if (data.project && onRefreshProject) onRefreshProject(data.project);
+      setStatusMsg({
+        type: 'ok',
+        text: `تم توليد وحفظ الصورة الحقيقية عبر ${String(data.image?.providerUsed).toUpperCase()} (${data.image?.modelUsed}).`,
+      });
+    } catch (err: any) {
+      setStatusMsg({ type: 'err', text: err?.message || 'فشل توليد الصورة.' });
+    } finally {
+      setGeneratingKey(null);
+    }
+  };
 
   return (
     <div className="space-y-6">
-      <div className="border-b border-slate-800/80 pb-4">
-        <h2 className="text-2xl font-bold text-slate-100">استوديو التصميم والمرجع البصري (Image Studio)</h2>
-        <p className="text-sm text-slate-400">
-          توليد لوحات المرجع الثابتة للشخصيات (Front / Side / Back / Expressions) وإدارة موجهات الرسم.
-        </p>
+      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800/80 pb-4">
+        <div>
+          <h2 className="text-2xl font-bold text-slate-100">استوديو التصميم وتوليد الصور (Image Studio)</h2>
+          <p className="text-sm text-slate-400">
+            توليد صور حقيقية عبر Gemini Image / OpenAI gpt-image-1 مع تثبيت هوية الشخصيات، إلى جانب لوحات SVG المرجعية.
+          </p>
+        </div>
+
+        <select
+          value={preferredProvider}
+          onChange={(e) => setPreferredProvider(e.target.value as 'auto' | 'gemini' | 'openai')}
+          className="rounded border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-200"
+        >
+          <option value="auto">مزود تلقائي + Failover</option>
+          <option value="gemini">Google Gemini Image</option>
+          <option value="openai">OpenAI gpt-image-1</option>
+        </select>
       </div>
 
-      <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-4 flex items-start gap-3 text-xs text-amber-200">
-        <Lock className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" />
-        <div>
-          نماذج توليد الصور السحابية (Nano Banana / Gemini Image) تتطلب مفتاح API مدفوعاً، لذا تظل معطّلة افتراضياً احتراماً لقاعدة عدم استخدام أي API مدفوع دون موافقتك. يتم عرض أوراق المرجع التفاعلية الثابتة بالمتجهات الدقيقة هنا دون تكلفة.
+      {statusMsg && (
+        <div
+          className={`rounded-md border px-4 py-2.5 text-xs ${
+            statusMsg.type === 'ok'
+              ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200'
+              : 'border-rose-500/40 bg-rose-500/10 text-rose-200'
+          }`}
+        >
+          {statusMsg.text}
         </div>
-      </div>
+      )}
 
       {char && (
         <div className="rounded-lg border border-slate-800 bg-[#0B101B] p-5 space-y-4">
@@ -326,42 +379,95 @@ export const ImageStudioView: React.FC<{ project: AnimeProject; activeEpisode: E
               ))}
             </div>
 
-            <div className="flex items-center gap-1.5">
-              {(['neutral', 'happy', 'angry', 'sad', 'fear'] as const).map((e) => (
-                <button
-                  key={e}
-                  type="button"
-                  onClick={() => setExpr(e)}
-                  className={`px-2.5 py-1 rounded text-xs font-mono whitespace-nowrap shrink-0 ${
-                    expr === e
-                      ? 'bg-amber-500 text-slate-950 font-semibold'
-                      : 'border border-slate-700 text-slate-400'
-                  }`}
-                >
-                  {e}
-                </button>
-              ))}
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center gap-1.5">
+                {(['neutral', 'happy', 'angry', 'sad', 'fear'] as const).map((e) => (
+                  <button
+                    key={e}
+                    type="button"
+                    onClick={() => setExpr(e)}
+                    className={`px-2.5 py-1 rounded text-xs font-mono whitespace-nowrap shrink-0 ${
+                      expr === e
+                        ? 'bg-amber-500 text-slate-950 font-semibold'
+                        : 'border border-slate-700 text-slate-400'
+                    }`}
+                  >
+                    {e}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                disabled={generatingKey === char.id}
+                onClick={() =>
+                  void generateRealImage({ targetType: 'character', targetId: char.id })
+                }
+                className="inline-flex items-center gap-1.5 rounded-md bg-sky-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-sky-400 disabled:opacity-50 whitespace-nowrap shrink-0"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>
+                  {generatingKey === char.id ? 'جاري التوليد...' : 'توليد صورة مرجعية للشخصية'}
+                </span>
+              </button>
             </div>
           </div>
 
-          <div className="flex flex-wrap gap-5 justify-center md:justify-start">
-            <CharacterSheetSVG character={char} view="front" expression={expr} size={180} />
-            <CharacterSheetSVG character={char} view="side" expression={expr} size={180} />
-            <CharacterSheetSVG character={char} view="back" expression={expr} size={180} />
+          <div className="flex flex-wrap gap-5 items-center justify-center md:justify-start">
+            <CharacterSheetSVG character={char} view="front" expression={expr} size={170} />
+            <CharacterSheetSVG character={char} view="side" expression={expr} size={170} />
+            <CharacterSheetSVG character={char} view="back" expression={expr} size={170} />
+            {char.referenceImageUrl && (
+              <div className="space-y-1">
+                <div className="text-[11px] font-mono text-emerald-400">AI GENERATED REFERENCE</div>
+                <img
+                  src={char.referenceImageUrl}
+                  alt={char.name}
+                  className="h-44 w-auto rounded border border-emerald-500/40 object-cover"
+                />
+              </div>
+            )}
           </div>
         </div>
       )}
 
       <div className="rounded-lg border border-slate-800 bg-[#0B101B] p-5 space-y-3">
-        <h3 className="font-semibold text-slate-100">أوامر التصميم البصري للقطات الحلقة {activeEpisode.episodeNumber}</h3>
+        <h3 className="font-semibold text-slate-100 flex items-center gap-2">
+          <ImageIcon className="w-4 h-4 text-sky-400" />
+          <span>توليد لقطات الحلقة {activeEpisode.episodeNumber} (AI Keyframes)</span>
+        </h3>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
           {activeEpisode.scenes.flatMap((s) =>
             s.shots.map((sh) => (
-              <div key={sh.id} className="rounded border border-slate-800 bg-slate-950 p-3 text-xs space-y-1">
-                <div className="font-mono text-sky-400">
-                  Scene {s.sceneNumber} · Shot {sh.shotNumber}
+              <div key={sh.id} className="rounded border border-slate-800 bg-slate-950 p-3 text-xs space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono text-sky-400">
+                    Scene {s.sceneNumber} · Shot {sh.shotNumber}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={generatingKey === sh.id}
+                    onClick={() =>
+                      void generateRealImage({
+                        targetType: 'shot',
+                        targetId: sh.id,
+                        sceneId: s.id,
+                        prompt: sh.imagePrompt,
+                      })
+                    }
+                    className="inline-flex items-center gap-1 rounded border border-sky-500/40 bg-sky-500/10 px-2.5 py-1 text-[11px] font-medium text-sky-300 hover:bg-sky-500/20 disabled:opacity-50"
+                  >
+                    <Sparkles className="w-3 h-3" />
+                    <span>{generatingKey === sh.id ? 'جاري التوليد...' : 'توليد صورة بالذكاء'}</span>
+                  </button>
                 </div>
                 <div className="font-mono text-slate-300 leading-relaxed">{sh.imagePrompt}</div>
+                {sh.generatedImageUrl && (
+                  <img
+                    src={sh.generatedImageUrl}
+                    alt={`Scene ${s.sceneNumber} Shot ${sh.shotNumber}`}
+                    className="w-full max-h-48 object-cover rounded border border-emerald-500/40"
+                  />
+                )}
               </div>
             )),
           )}
@@ -371,34 +477,133 @@ export const ImageStudioView: React.FC<{ project: AnimeProject; activeEpisode: E
   );
 };
 
-export const AnimationStudioView: React.FC<{ project: AnimeProject; activeEpisode: Episode }> = ({
-  project,
-  activeEpisode,
-}) => {
+export const AnimationStudioView: React.FC<{
+  project: AnimeProject;
+  activeEpisode: Episode;
+  onRefreshProject?: (updated: AnimeProject) => void;
+}> = ({ project, activeEpisode, onRefreshProject }) => {
   const [selectedSceneId, setSelectedSceneId] = useState<string>('');
+  const [subtitleLang, setSubtitleLang] = useState<'ar' | 'en' | 'ja' | 'none'>('ar');
+  const [rendering, setRendering] = useState(false);
+  const [renderError, setRenderError] = useState<string | null>(null);
+  const [lastRenderedUrl, setLastRenderedUrl] = useState<string | null>(
+    activeEpisode.renderedVideos?.[activeEpisode.renderedVideos.length - 1]?.videoUrl ?? null,
+  );
+
+  const handleServerRender = async (sceneOnly: boolean) => {
+    setRendering(true);
+    setRenderError(null);
+    try {
+      const res = await fetch(
+        `/api/studio/projects/${project.id}/episodes/${activeEpisode.id}/render-video`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            sceneId: sceneOnly ? selectedSceneId || activeEpisode.scenes[0]?.id : undefined,
+            subtitleLang,
+          }),
+        },
+      );
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'فشل تصيير الفيديو.');
+      if (data.video?.videoUrl) setLastRenderedUrl(data.video.videoUrl);
+      if (data.project && onRefreshProject) onRefreshProject(data.project);
+    } catch (err: any) {
+      setRenderError(err?.message || 'تعذر تصيير الفيديو على الخادم.');
+    } finally {
+      setRendering(false);
+    }
+  };
 
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800/80 pb-4">
         <div>
-          <h2 className="text-2xl font-bold text-slate-100">استوديو التحريك التفاعلي (Animation Studio)</h2>
+          <h2 className="text-2xl font-bold text-slate-100">استوديو التحريك وتصيير الفيديو (Animation Studio)</h2>
           <p className="text-sm text-slate-400">
-            تحريك ثنائي الأبعاد لحظي للشخصيات والكاميرا والشفاه والملابس والطقس مع تصدير WebM مباشر من المتصفح.
+            تحريك ثنائي الأبعاد لحظي + تصيير فيديو MP4 حقيقي على الخادم عبر FFmpeg (1280x720 H.264/AAC) مع الترجمة والصوت.
           </p>
         </div>
 
-        <select
-          value={selectedSceneId}
-          onChange={(e) => setSelectedSceneId(e.target.value)}
-          className="rounded-md border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-200"
-        >
-          <option value="">كل مشاهد الحلقة ({activeEpisode.scenes.length})</option>
-          {activeEpisode.scenes.map((sc) => (
-            <option key={sc.id} value={sc.id}>
-              المشهد {sc.sceneNumber}: {sc.title}
-            </option>
-          ))}
-        </select>
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            value={selectedSceneId}
+            onChange={(e) => setSelectedSceneId(e.target.value)}
+            className="rounded-md border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-200"
+          >
+            <option value="">كل مشاهد الحلقة ({activeEpisode.scenes.length})</option>
+            {activeEpisode.scenes.map((sc) => (
+              <option key={sc.id} value={sc.id}>
+                المشهد {sc.sceneNumber}: {sc.title}
+              </option>
+            ))}
+          </select>
+
+          <select
+            value={subtitleLang}
+            onChange={(e) => setSubtitleLang(e.target.value as 'ar' | 'en' | 'ja' | 'none')}
+            className="rounded-md border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-200"
+          >
+            <option value="ar">ترجمة عربية (AR)</option>
+            <option value="en">English Subtitles</option>
+            <option value="ja">日本語字幕</option>
+            <option value="none">بدون ترجمة</option>
+          </select>
+        </div>
+      </div>
+
+      {/* Server-side FFmpeg MP4 Video Render Bar */}
+      <div className="rounded-lg border border-sky-500/30 bg-[#0B101B] p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="text-xs text-slate-300">
+            <span className="font-semibold text-sky-400">محرك التصيير الخادمي (FFmpeg MP4 Renderer):</span>{' '}
+            يحوّل اللقطات (والصور المولدة بالذكاء عند توفرها) وحركة الكاميرا والمسار الصوتي والترجمة إلى ملف MP4 فعلي.
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={rendering}
+              onClick={() => void handleServerRender(true)}
+              className="inline-flex items-center gap-1.5 rounded-md border border-sky-500/40 bg-sky-500/10 px-3 py-1.5 text-xs font-semibold text-sky-300 hover:bg-sky-500/20 disabled:opacity-50 whitespace-nowrap shrink-0"
+            >
+              <Film className="w-3.5 h-3.5" />
+              <span>{rendering ? 'جاري التصيير...' : 'تصيير مشهد واحد MP4'}</span>
+            </button>
+            <button
+              type="button"
+              disabled={rendering}
+              onClick={() => void handleServerRender(false)}
+              className="inline-flex items-center gap-1.5 rounded-md bg-amber-500 px-3.5 py-1.5 text-xs font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-50 whitespace-nowrap shrink-0"
+            >
+              <Film className="w-3.5 h-3.5" />
+              <span>{rendering ? 'جاري التصيير...' : 'تصيير الحلقة كاملة MP4'}</span>
+            </button>
+          </div>
+        </div>
+
+        {renderError && (
+          <div className="rounded border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+            {renderError}
+          </div>
+        )}
+
+        {lastRenderedUrl && (
+          <div className="space-y-2 pt-2 border-t border-slate-800">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-mono text-emerald-400">RENDERED MP4 OUTPUT: {lastRenderedUrl}</span>
+              <a
+                href={lastRenderedUrl}
+                download
+                className="inline-flex items-center gap-1 rounded bg-emerald-500 px-2.5 py-1 text-xs font-semibold text-slate-950 hover:bg-emerald-400"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>تنزيل MP4</span>
+              </a>
+            </div>
+            <video controls src={lastRenderedUrl} className="w-full rounded border border-slate-800 max-h-80 bg-black" />
+          </div>
+        )}
       </div>
 
       <AnimePlayerCanvas

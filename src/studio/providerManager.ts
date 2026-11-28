@@ -1,13 +1,12 @@
 import { getEnvConfig } from './envConfig.ts';
-import { isGeminiConfigured } from './geminiClient.ts';
-import { isOpenAIConfigured } from './openaiClient.ts';
+import { providerVault } from './providerVault.ts';
 import type { AIProviderInfo } from './types.ts';
 
 export class AIProviderManager {
   listProviders(): AIProviderInfo[] {
     const cfg = getEnvConfig();
-    const geminiReady = isGeminiConfigured();
-    const openaiReady = isOpenAIConfigured();
+    const geminiSummary = providerVault.getProviderSummary('gemini');
+    const openaiSummary = providerVault.getProviderSummary('openai');
 
     return [
       {
@@ -22,52 +21,43 @@ export class AIProviderManager {
         notes: 'محرك البحث العربي وإدارة المعرفة والمصادر والذاكرة والمُقطِّع اللغوي الأصلي.',
       },
       {
-        id: 'openai-chatgpt-unified',
-        name: 'OpenAI ChatGPT (Story, Analysis, Rewrite, Summarize & JSON)',
-        capability: 'story',
-        modelId: cfg.openaiModel,
-        runtime: 'google_free_api',
-        available: openaiReady,
-        requiresPaidApproval: false,
-        requiresGpu: false,
-        notes: openaiReady
-          ? 'نشط عبر الخادم الخلفي باستخدام حزمة openai الرسمية لقراءة البيانات والتحليل والكتابة والسيناريوهات.'
-          : 'يتطلب ضبط OPENAI_API_KEY في Secrets بالخادم.',
-      },
-      {
         id: 'gemini-hydrogen-story',
-        name: 'Google Gemini (Story, World, Screenplay & QC)',
+        name: 'Google Gemini (Story, World, Screenplay & Failover)',
         capability: 'story',
-        modelId: cfg.geminiTextModel,
+        modelId: geminiSummary.selectedModel,
         runtime: 'google_free_api',
-        available: geminiReady,
+        available: geminiSummary.enabled && geminiSummary.configured,
         requiresPaidApproval: false,
         requiresGpu: false,
-        notes: geminiReady
-          ? 'نشط عبر الخادم لتوليد القصص والعوالم والشخصيات والسيناريوهات ومراجعة الاستمرارية.'
-          : 'يتطلب ضبط GEMINI_API_KEY في Secrets بالخادم.',
+        notes: geminiSummary.configured
+          ? 'نشط عبر الخادم مع دعم التحويل التلقائي إلى OpenAI عند اللزوم.'
+          : 'أضف المفتاح في لوحة AI Providers Management أو Secrets.',
       },
       {
-        id: 'gemini-hydrogen-screenplay',
-        name: 'Google Gemini (Screenplay & Storyboard)',
-        capability: 'screenplay',
-        modelId: cfg.geminiTextModel,
+        id: 'openai-chatgpt-unified',
+        name: 'OpenAI ChatGPT (Story, Analysis, Rewrite, JSON & Failover)',
+        capability: 'story',
+        modelId: openaiSummary.selectedModel,
         runtime: 'google_free_api',
-        available: geminiReady,
+        available: openaiSummary.enabled && openaiSummary.configured,
         requiresPaidApproval: false,
         requiresGpu: false,
-        notes: 'تقطيع المشاهد واللقطات وحركات الكاميرا والحوار الياباني والترجمة العربية.',
+        notes: openaiSummary.configured
+          ? 'نشط عبر حزمة openai الرسمية للسيناريوهات والتحليل والمراجعة مع Failover.'
+          : 'أضف المفتاح في لوحة AI Providers Management أو Secrets.',
       },
       {
-        id: 'gemini-tts-japanese',
-        name: 'Google Gemini TTS (Japanese Voice Acting)',
+        id: 'voice-tts-multilingual',
+        name: 'Multilingual Anime TTS (Gemini TTS + OpenAI TTS Failover)',
         capability: 'voice_tts',
-        modelId: cfg.geminiTtsModel,
+        modelId: `${cfg.geminiTtsModel} / tts-1`,
         runtime: 'google_free_api',
-        available: geminiReady,
+        available:
+          (geminiSummary.enabled && geminiSummary.configured) ||
+          (openaiSummary.enabled && openaiSummary.configured),
         requiresPaidApproval: false,
         requiresGpu: false,
-        notes: 'توليد صوت WAV حقيقي للشخصيات اليابانية عبر الخادم.',
+        notes: 'توليد صوت فعلي باليابانية والعربية والإنجليزية مع الحفاظ على هوية صوت الشخصية.',
       },
       {
         id: 'hikaya-mora-lipsync',
@@ -78,7 +68,37 @@ export class AIProviderManager {
         available: true,
         requiresPaidApproval: false,
         requiresGpu: false,
-        notes: 'تحويل المقاطع الصوتية اليابانية والروماجي إلى إطارات حركة شفاه A/I/U/E/O/M.',
+        notes: 'تحويل الحوار والمقاطع الصوتية إلى إطارات حركة شفاه A/I/U/E/O/M.',
+      },
+      {
+        id: 'cloud-image-generation',
+        name: 'Real AI Image Engine (Gemini Image / OpenAI gpt-image-1)',
+        capability: 'image',
+        modelId: 'gemini-3.1-flash-lite-image / gpt-image-1',
+        runtime:
+          (geminiSummary.enabled && geminiSummary.configured) ||
+          (openaiSummary.enabled && openaiSummary.configured)
+            ? 'google_free_api'
+            : 'paid_api_locked',
+        available:
+          (geminiSummary.enabled && geminiSummary.configured) ||
+          (openaiSummary.enabled && openaiSummary.configured),
+        requiresPaidApproval: true,
+        requiresGpu: false,
+        notes:
+          'يتصل بمزود توليد الصور الحقيقي عند طلب المستخدم لتثبيت مرجع الشخصيات والمواقع واللقطات (يتطلب مفتاحاً مفعّلاً).',
+      },
+      {
+        id: 'ffmpeg-server-renderer',
+        name: 'Server FFmpeg Scene & Episode Video Renderer (H.264 MP4 + Subtitles)',
+        capability: 'editing_export',
+        modelId: 'ffmpeg-4.4.2-libx264',
+        runtime: 'local_nodejs',
+        available: true,
+        requiresPaidApproval: false,
+        requiresGpu: false,
+        notes:
+          'تصيير فيديو MP4 فعلي للمشاهد أو الحلقات الكاملة مع حركة الكاميرا، دمج الصوت، وحرق الترجمة (AR/EN/JA) بدون GPU.',
       },
       {
         id: 'browser-canvas-anime',
@@ -89,7 +109,7 @@ export class AIProviderManager {
         available: true,
         requiresPaidApproval: false,
         requiresGpu: false,
-        notes: 'محرك تحريك تفاعلي على المتصفح بدون GPU: تعبيرات الوجه، حركة الشفاه، الكاميرا، وتصدير WebM.',
+        notes: 'محرك معاينة تفاعلية فورية على المتصفح مع تعبيرات الوجه والشفاه وتصدير WebM.',
       },
       {
         id: 'browser-webaudio-sfx',
@@ -100,40 +120,19 @@ export class AIProviderManager {
         available: true,
         requiresPaidApproval: false,
         requiresGpu: false,
-        notes: 'توليد موسيقى خلفية ومؤثرات بيئية خالية من حقوق الملكية داخل المتصفح.',
-      },
-      {
-        id: 'gemini-image-paid',
-        name: 'Gemini Image / Nano Banana (Anime Key Art)',
-        capability: 'image',
-        modelId: 'gemini-3.1-flash-lite-image',
-        runtime: 'paid_api_locked',
-        available: false,
-        requiresPaidApproval: true,
-        requiresGpu: false,
-        notes: 'معطّل افتراضياً احتراماً لقاعدة: لا تستخدم API مدفوعًا دون موافقتك.',
+        notes: 'توليد موسيقى خلفية ومؤثرات بيئية خالية من حقوق الملكية داخل المتصفح والخادم.',
       },
       {
         id: 'gemini-omni-video-paid',
-        name: 'Gemini Omni Flash (AI Video Motion)',
+        name: 'Neural Diffusion Video (Gemini Omni / External AnimateDiff GPU)',
         capability: 'animation',
-        modelId: 'gemini-omni-1.2-flash',
-        runtime: 'paid_api_locked',
-        available: false,
-        requiresPaidApproval: true,
-        requiresGpu: false,
-        notes: 'يتطلب مفتاح API مدفوعاً وموافقة صريحة من المستخدم.',
-      },
-      {
-        id: 'local-ffmpeg-gpu-pipeline',
-        name: 'External GPU ComfyUI / AnimateDiff / FFmpeg CLI',
-        capability: 'editing_export',
-        modelId: 'external-colab-gpu',
+        modelId: 'gemini-omni-1.2-flash / external-gpu',
         runtime: 'external_gpu_required',
         available: false,
-        requiresPaidApproval: false,
+        requiresPaidApproval: true,
         requiresGpu: true,
-        notes: 'غير متاح محلياً في حاوية Node.js بدون GPU؛ التصدير المتاح حالياً هو ZIP + WebM + SRT.',
+        notes:
+          'توليد حركة عصبية كاملة عبر Diffusion/AnimateDiff يتطلب GPU خارجي أو موافقة خدمة فيديو سحابية مدفوعة؛ التصيير المتاح حالياً هو Animatic MP4/WebM عبر FFmpeg وCanvas.',
       },
     ];
   }

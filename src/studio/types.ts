@@ -14,7 +14,179 @@ export type StudioSectionId =
   | 'qc'
   | 'export'
   | 'library'
+  | 'ai-providers'
   | 'settings';
+
+export type ManagedProviderId = 'gemini' | 'openai';
+
+export type AIErrorCategory =
+  | 'missing_key'
+  | 'invalid_key'
+  | 'billing'
+  | 'quota_exceeded'
+  | 'network'
+  | 'transient'
+  | 'unknown';
+
+export type OptimizationPriorityMode = 'quality' | 'speed' | 'cost';
+
+export interface ProviderQuotaInfo {
+  requestsRemaining?: string;
+  requestsLimit?: string;
+  tokensRemaining?: string;
+  tokensLimit?: string;
+  resetAt?: string;
+  note?: string;
+}
+
+export interface ManagedProviderSummary {
+  id: ManagedProviderId;
+  displayName: string;
+  enabled: boolean;
+  configured: boolean;
+  keySource: 'vault' | 'env' | 'none';
+  maskedKey: string | null;
+  selectedModel: string;
+  availableModels: { id: string; label: string; tier: 'speed' | 'balanced' | 'quality' }[];
+  lastCheckedAt: string | null;
+  lastConnectionStatus: 'untested' | 'connected' | 'error';
+  lastErrorCategory: AIErrorCategory | null;
+  lastErrorMessage: string | null;
+  quotaInfo: ProviderQuotaInfo | null;
+  requestCount: number;
+  successCount: number;
+  failureCount: number;
+}
+
+export interface FailoverPrioritySettings {
+  primaryProvider: ManagedProviderId;
+  fallbackProvider: ManagedProviderId;
+  optimizationMode: OptimizationPriorityMode;
+  autoFailoverEnabled: boolean;
+  maxTransientRetries: number;
+}
+
+export interface ProviderAuditLogEntry {
+  id: string;
+  timestamp: string;
+  task: string;
+  stage?: string;
+  requestedProvider: string;
+  usedProvider: ManagedProviderId | 'none';
+  model: string;
+  failoverUsed: boolean;
+  attemptsCount: number;
+  success: boolean;
+  errorCategory?: AIErrorCategory;
+  message: string;
+  latencyMs: number;
+  idempotencyKey?: string;
+}
+
+export interface PausedTaskRecord {
+  id: string;
+  idempotencyKey: string;
+  task: string;
+  prompt: string;
+  data?: unknown;
+  systemInstruction?: string;
+  preferredProvider: string;
+  pauseReason: string;
+  errorCategory: AIErrorCategory;
+  attempts: {
+    provider: ManagedProviderId;
+    model: string;
+    errorCategory: AIErrorCategory;
+    error: string;
+  }[];
+  status: 'paused' | 'resumed';
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type AnimePipelineStageId =
+  | 'story_intelligence'
+  | 'character_profiles'
+  | 'continuity_check'
+  | 'screenplay'
+  | 'storyboard'
+  | 'world_environment'
+  | 'image_generation'
+  | 'animation'
+  | 'voice_tts'
+  | 'audio_mix'
+  | 'lip_sync'
+  | 'editing_render'
+  | 'subtitles_gen'
+  | 'quality_control'
+  | 'final_export';
+
+export interface PipelineStageResult {
+  stage: AnimePipelineStageId;
+  label: string;
+  engineName: string;
+  status: 'pending' | 'running' | 'completed' | 'paused' | 'skipped_unavailable';
+  usedProvider?: ManagedProviderId | 'local';
+  model?: string;
+  failoverUsed?: boolean;
+  summary?: string;
+  error?: string;
+  errorCategory?: AIErrorCategory;
+  completedAt?: string;
+}
+
+export interface RenderedVideoArtifact {
+  id: string;
+  scope: 'scene' | 'episode';
+  sceneId?: string;
+  episodeId: string;
+  subtitleLang: 'ar' | 'en' | 'ja' | 'none';
+  fileName: string;
+  videoUrl: string;
+  durationSec: number;
+  width: number;
+  height: number;
+  fileSizeBytes: number;
+  hasAudioTrack: boolean;
+  usesRealAiImages: boolean;
+  renderer: 'ffmpeg-animatic-v1';
+  createdAt: string;
+}
+
+export interface PipelineRunState {
+  id: string;
+  projectId: string;
+  episodeId: string;
+  projectTitle: string;
+  premise: string;
+  genre: string;
+  status: 'running' | 'paused' | 'completed';
+  currentStageIndex: number;
+  completionPercent: number;
+  pauseReason?: string;
+  stages: PipelineStageResult[];
+  artifacts: {
+    storyBlueprint?: string;
+    characterNotes?: string;
+    continuitySummary?: string;
+    screenplayNotes?: string;
+    storyboardNotes?: string;
+    worldNotes?: string;
+    imagesSummary?: string;
+    generatedImagesCount?: number;
+    animationDirectives?: string;
+    voiceSummary?: string;
+    voiceLineCount?: number;
+    audioDirectives?: string;
+    lipSyncFramesCount?: number;
+    renderedVideoUrl?: string;
+    subtitlesSummary?: string;
+    qcScore?: number;
+    exportZipUrl?: string;
+  };
+  createdAt: string;
+  updatedAt: string;
+}
 
 export type ProviderRuntimeType =
   | 'google_free_api'
@@ -94,6 +266,7 @@ export interface CharacterIdentityProfile {
   evolutionNotes: string[];
   relationships: CharacterRelationship[];
   referenceSheet: CharacterReferenceViews;
+  referenceImageUrl?: string;
 }
 
 export interface WorldBible {
@@ -109,6 +282,7 @@ export interface WorldBible {
     description: string;
     lightingMood: string;
     atmosphereColor: string;
+    referenceImageUrl?: string;
   }[];
   factions: string[];
 }
@@ -239,6 +413,7 @@ export interface Episode {
   synopsis: string;
   scenes: Scene[];
   qcReport?: QCReport;
+  renderedVideos?: RenderedVideoArtifact[];
   status: 'planning' | 'scripted' | 'in_production' | 'qc_passed';
 }
 

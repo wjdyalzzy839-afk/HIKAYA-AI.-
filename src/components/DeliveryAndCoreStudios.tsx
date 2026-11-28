@@ -99,10 +99,39 @@ export const ExportCenterView: React.FC<{ project: AnimeProject; activeEpisode: 
             </button>
           </div>
           <p className="text-xs text-slate-500">
-            لتصدير فيديو WebM مرئي للحلقة بدون خادم GPU، انتقل إلى استوديو المونتاج أو التحريك واضغط &quot;تسجيل فيديو WebM&quot;.
+            لتصدير فيديو MP4 عبر خادم FFmpeg أو تسجيل WebM من المتصفح، انتقل إلى استوديو التحريك أو المونتاج.
           </p>
         </div>
       </div>
+
+      {(activeEpisode.renderedVideos ?? []).length > 0 && (
+        <div className="rounded-lg border border-emerald-500/30 bg-[#0B101B] p-6 space-y-4">
+          <div className="font-semibold text-emerald-400">
+            ملفات الفيديو المُصيّرة للحلقة (FFmpeg MP4)
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {(activeEpisode.renderedVideos ?? []).map((vid) => (
+              <div key={vid.id} className="rounded border border-slate-800 bg-slate-950 p-4 space-y-2 text-xs">
+                <div className="flex items-center justify-between font-mono text-sky-400">
+                  <span>{vid.scope === 'episode' ? 'FULL EPISODE MP4' : `SCENE ${vid.sceneId}`}</span>
+                  <span>
+                    {vid.width}x{vid.height} · {vid.durationSec}s · {Math.round(vid.fileSizeBytes / 1024)} KB
+                  </span>
+                </div>
+                <video controls src={vid.videoUrl} className="w-full rounded border border-slate-800 max-h-48" />
+                <a
+                  href={vid.videoUrl}
+                  download={vid.fileName}
+                  className="inline-flex items-center gap-1.5 rounded bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-emerald-400"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>تنزيل {vid.fileName}</span>
+                </a>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 };
@@ -477,7 +506,7 @@ export const SettingsAndAuditView: React.FC<{
       <div className="border-b border-slate-800/80 pb-4">
         <h2 className="text-2xl font-bold text-slate-100">الإعدادات، مزودو الذكاء الاصطناعي، وتقرير المرحلة الأولى</h2>
         <p className="text-sm text-slate-400">
-          إدارة حالة متغيرات البيئة في الخادم واختبار اتصال OpenAI ChatGPT وGoogle Gemini بشفافية تامة.
+          إدارة حالة متغيرات البيئة في الخادم واختبار اتصال Google Gemini وOpenAI ChatGPT بشفافية تامة.
         </p>
       </div>
 
@@ -487,18 +516,10 @@ export const SettingsAndAuditView: React.FC<{
           <div>
             <h3 className="font-semibold text-amber-400">حالة متغيرات البيئة والمفاتيح بالخادم (Server Secrets Status)</h3>
             <p className="text-xs text-slate-400 mt-0.5">
-              تُقرأ المفاتيح السرية من بيئة الخادم فقط (Settings &gt; Secrets) ولا تُمرّر أبداً إلى المتصفح.
+              تُقرأ المفاتيح السرية من بيئة الخادم أو الخزنة المشفرة (AI Providers Management) ولا تُمرّر أبداً إلى المتصفح.
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              disabled={testingTarget !== null}
-              onClick={() => runLiveTest('openai')}
-              className="rounded-md border border-emerald-500/40 bg-emerald-500/10 px-3 py-1.5 text-xs font-medium text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-50 whitespace-nowrap shrink-0"
-            >
-              {testingTarget === 'openai' ? 'جاري اختبار OpenAI...' : 'اختبار OpenAI'}
-            </button>
             <button
               type="button"
               disabled={testingTarget !== null}
@@ -506,6 +527,14 @@ export const SettingsAndAuditView: React.FC<{
               className="rounded-md border border-sky-500/40 bg-sky-500/10 px-3 py-1.5 text-xs font-medium text-sky-300 hover:bg-sky-500/20 disabled:opacity-50 whitespace-nowrap shrink-0"
             >
               {testingTarget === 'gemini' ? 'جاري اختبار Gemini...' : 'اختبار Gemini'}
+            </button>
+            <button
+              type="button"
+              disabled={testingTarget !== null}
+              onClick={() => runLiveTest('openai')}
+              className="rounded-md border border-emerald-500/40 bg-emerald-500/10 px-3 py-1.5 text-xs font-medium text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-50 whitespace-nowrap shrink-0"
+            >
+              {testingTarget === 'openai' ? 'جاري اختبار OpenAI...' : 'اختبار OpenAI'}
             </button>
             <button
               type="button"
@@ -527,34 +556,26 @@ export const SettingsAndAuditView: React.FC<{
             <div className="rounded border border-slate-800 bg-slate-950 p-3">
               <div className="text-slate-500">GEMINI_API_KEY</div>
               <div className={`mt-1 ${envStatus.geminiConfigured ? 'text-emerald-400' : 'text-amber-400'}`}>
-                {envStatus.geminiConfigured ? 'CONFIGURED' : 'NOT SET IN SECRETS'}
+                {envStatus.geminiConfigured ? 'CONFIGURED' : 'NOT SET'}
               </div>
             </div>
             <div className="rounded border border-slate-800 bg-slate-950 p-3">
               <div className="text-slate-500">OPENAI_API_KEY</div>
               <div className={`mt-1 ${envStatus.openaiConfigured ? 'text-emerald-400' : 'text-amber-400'}`}>
-                {envStatus.openaiConfigured ? 'CONFIGURED' : 'NOT SET IN SECRETS'}
+                {envStatus.openaiConfigured ? 'CONFIGURED' : 'NOT SET'}
               </div>
-            </div>
-            <div className="rounded border border-slate-800 bg-slate-950 p-3">
-              <div className="text-slate-500">INTERNAL_SECRET</div>
-              <div className="text-sky-400 mt-1">{envStatus.internalSecretSource}</div>
             </div>
             <div className="rounded border border-slate-800 bg-slate-950 p-3">
               <div className="text-slate-500">GEMINI_TEXT_MODEL</div>
               <div className="text-slate-200 mt-1">{envStatus.geminiTextModel}</div>
             </div>
             <div className="rounded border border-slate-800 bg-slate-950 p-3">
-              <div className="text-slate-500">GEMINI_TTS_MODEL</div>
-              <div className="text-slate-200 mt-1">{envStatus.geminiTtsModel}</div>
-            </div>
-            <div className="rounded border border-slate-800 bg-slate-950 p-3">
               <div className="text-slate-500">OPENAI_MODEL</div>
               <div className="text-slate-200 mt-1">{envStatus.openaiModel}</div>
             </div>
             <div className="rounded border border-slate-800 bg-slate-950 p-3">
-              <div className="text-slate-500">OPENAI_BASE_URL</div>
-              <div className="text-slate-200 mt-1 truncate">{envStatus.openaiBaseUrl}</div>
+              <div className="text-slate-500">INTERNAL_SECRET / VAULT</div>
+              <div className="text-sky-400 mt-1">{envStatus.internalSecretSource}</div>
             </div>
           </div>
         )}

@@ -1,9 +1,5 @@
-import { Type } from '@google/genai';
-import { resolveProviderChoice } from './aiRouter.ts';
-import { getEnvConfig } from './envConfig.ts';
-import { getGeminiClient, withRetry } from './geminiClient.ts';
+import { runMultiProviderWithFailover, type AIProviderChoice } from './aiRouter.ts';
 import { generateVisemeTimeline } from './lipSyncEngine.ts';
-import { runOpenAIChat } from './openaiClient.ts';
 import type {
   AnimeProject,
   CharacterIdentityProfile,
@@ -103,14 +99,21 @@ function hydrateScenes(rawScenes: any[], projectCharacters: CharacterIdentityPro
   });
 }
 
+function parseJsonOrThrow(rawText: string): any {
+  const cleaned = rawText
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  return JSON.parse(cleaned || '{}');
+}
+
 export async function generateSeriesFromPremise(
   premise: string,
   genre: string,
   titleHint?: string,
-  aiProvider: 'auto' | 'gemini' | 'openai' = 'auto',
+  aiProvider: AIProviderChoice = 'auto',
 ): Promise<AnimeProject> {
-  const chosen = resolveProviderChoice(aiProvider)[0];
-
   const prompt = `أنت المخرج وكاتب السيناريو الرئيسي في استوديو HIKAYA AI STUDIO لإنتاج الأنمي.
 أنشئ ملف مشروع أنمي متكامل بناءً على الفكرة التالية:
 - الفكرة الأصلية: ${premise}
@@ -122,161 +125,30 @@ export async function generateSeriesFromPremise(
 2. أنشئ 3 شخصيات مكتملة الهوية (Character Identity Profile) بألوان HEX متناسقة للملابس والشعر والعيون والبشرة (مهم جداً للرسم الثابت).
 3. أنشئ الحلقة الأولى بـ 3 مشاهد متسلسلة زمنياً، كل مشهد يحتوي على لقطتين Storyboard على الأقل وسطري حوار على الأقل.
 4. يجب أن يكون نص الحوار الأصلي باللغة اليابانية الطبيعية للأنمي (japaneseText) مع الرومادجي (romaji) والترجمة العربية (arabicSubtitle) والإنجليزية (englishSubtitle).
-5. حافظ على الاستمرارية: لا تسمح لأي شخصية في requiredKnowledgeFacts بمعرفة حقيقة لم تُكشف لها بعد.`;
+5. حافظ على الاستمرارية: لا تسمح لأي شخصية في requiredKnowledgeFacts بمعرفة حقيقة لم تُكشف لها بعد.
 
-  let rawJsonText = '{}';
+أعد JSON فقط يطابق المفاتيح: title, japaneseTitle, mainPlot, subPlots, themes, world (worldName, era, geography, history, internalRules, factions, locations), characters (id, name, japaneseName, role, narrativeAge, appearance, face, eyeColor, hair, outfit, relativeHeight, gender, voiceTone, personality, backstory, skills, knownFacts, primaryColorHex, secondaryColorHex, hairColorHex, eyeColorHex), episodeOne (title, synopsis, scenes مع shots و dialogues).`;
 
-  if (chosen === 'openai') {
-    const oaiRes = await runOpenAIChat({
-      prompt: `${prompt}\n\nأعد JSON فقط يطابق المفاتيح: title, japaneseTitle, mainPlot, subPlots, themes, world (worldName, era, geography, history, internalRules, factions, locations), characters (id, name, japaneseName, role, narrativeAge, appearance, face, eyeColor, hair, outfit, relativeHeight, gender, voiceTone, personality, backstory, skills, knownFacts, primaryColorHex, secondaryColorHex, hairColorHex, eyeColorHex), episodeOne (title, synopsis, scenes مع shots و dialogues).`,
-      systemInstruction:
-        'Return strictly valid JSON object only. Keep Arabic prose cinematic and clear, and Japanese dialogue authentic to anime.',
-      jsonMode: true,
-    });
-    rawJsonText = oaiRes.text || '{}';
-  } else {
-    const ai = getGeminiClient();
-    const cfg = getEnvConfig();
-    const response = await withRetry(() =>
-      ai.models.generateContent({
-        model: cfg.geminiTextModel,
-        contents: prompt,
-        config: {
-          systemInstruction:
-            'Return strictly valid JSON matching the requested schema. Keep Arabic prose cinematic and clear, and Japanese dialogue authentic to anime.',
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              title: { type: Type.STRING },
-              japaneseTitle: { type: Type.STRING },
-              mainPlot: { type: Type.STRING },
-              subPlots: { type: Type.ARRAY, items: { type: Type.STRING } },
-              themes: { type: Type.ARRAY, items: { type: Type.STRING } },
-              world: {
-                type: Type.OBJECT,
-                properties: {
-                  worldName: { type: Type.STRING },
-                  era: { type: Type.STRING },
-                  geography: { type: Type.STRING },
-                  history: { type: Type.STRING },
-                  internalRules: { type: Type.ARRAY, items: { type: Type.STRING } },
-                  factions: { type: Type.ARRAY, items: { type: Type.STRING } },
-                  locations: {
-                    type: Type.ARRAY,
-                    items: {
-                      type: Type.OBJECT,
-                      properties: {
-                        id: { type: Type.STRING },
-                        name: { type: Type.STRING },
-                        type: { type: Type.STRING },
-                        description: { type: Type.STRING },
-                        lightingMood: { type: Type.STRING },
-                        atmosphereColor: { type: Type.STRING },
-                      },
-                    },
-                  },
-                },
-              },
-              characters: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    id: { type: Type.STRING },
-                    name: { type: Type.STRING },
-                    japaneseName: { type: Type.STRING },
-                    role: { type: Type.STRING },
-                    narrativeAge: { type: Type.STRING },
-                    appearance: { type: Type.STRING },
-                    face: { type: Type.STRING },
-                    eyeColor: { type: Type.STRING },
-                    hair: { type: Type.STRING },
-                    outfit: { type: Type.STRING },
-                    relativeHeight: { type: Type.STRING },
-                    gender: { type: Type.STRING },
-                    voiceTone: { type: Type.STRING },
-                    personality: { type: Type.STRING },
-                    backstory: { type: Type.STRING },
-                    skills: { type: Type.ARRAY, items: { type: Type.STRING } },
-                    knownFacts: { type: Type.ARRAY, items: { type: Type.STRING } },
-                    primaryColorHex: { type: Type.STRING },
-                    secondaryColorHex: { type: Type.STRING },
-                    hairColorHex: { type: Type.STRING },
-                    eyeColorHex: { type: Type.STRING },
-                  },
-                },
-              },
-              episodeOne: {
-                type: Type.OBJECT,
-                properties: {
-                  title: { type: Type.STRING },
-                  synopsis: { type: Type.STRING },
-                  scenes: {
-                    type: Type.ARRAY,
-                    items: {
-                      type: Type.OBJECT,
-                      properties: {
-                        sceneNumber: { type: Type.INTEGER },
-                        title: { type: Type.STRING },
-                        locationId: { type: Type.STRING },
-                        locationName: { type: Type.STRING },
-                        timeOfDay: { type: Type.STRING },
-                        summary: { type: Type.STRING },
-                        presentCharacterIds: { type: Type.ARRAY, items: { type: Type.STRING } },
-                        requiredKnowledgeFacts: { type: Type.ARRAY, items: { type: Type.STRING } },
-                        revealedFacts: { type: Type.ARRAY, items: { type: Type.STRING } },
-                        bgmTrack: { type: Type.STRING },
-                        shots: {
-                          type: Type.ARRAY,
-                          items: {
-                            type: Type.OBJECT,
-                            properties: {
-                              shotNumber: { type: Type.INTEGER },
-                              shotType: { type: Type.STRING },
-                              cameraMovement: { type: Type.STRING },
-                              lighting: { type: Type.STRING },
-                              backgroundDesc: { type: Type.STRING },
-                              characterActions: { type: Type.STRING },
-                              facialExpression: { type: Type.STRING },
-                              sfx: { type: Type.STRING },
-                              bgmMood: { type: Type.STRING },
-                              durationSec: { type: Type.NUMBER },
-                              transition: { type: Type.STRING },
-                              imagePrompt: { type: Type.STRING },
-                            },
-                          },
-                        },
-                        dialogues: {
-                          type: Type.ARRAY,
-                          items: {
-                            type: Type.OBJECT,
-                            properties: {
-                              characterId: { type: Type.STRING },
-                              characterName: { type: Type.STRING },
-                              japaneseText: { type: Type.STRING },
-                              romaji: { type: Type.STRING },
-                              arabicSubtitle: { type: Type.STRING },
-                              englishSubtitle: { type: Type.STRING },
-                              emotion: { type: Type.STRING },
-                              durationSec: { type: Type.NUMBER },
-                            },
-                          },
-                        },
-                      },
-                    },
-                  },
-                },
-              },
-            },
-          },
-        },
-      }),
+  const aiResult = await runMultiProviderWithFailover({
+    provider: aiProvider,
+    task: 'write',
+    stage: 'Story & Series Blueprint',
+    prompt,
+    systemInstruction:
+      'Return strictly valid raw JSON object only. Keep Arabic prose cinematic and clear, and Japanese dialogue authentic to anime.',
+    jsonMode: true,
+  });
+
+  const winning = aiResult.results.find((r) => r.ok && r.text);
+  if (!winning?.text) {
+    throw new Error(
+      aiResult.pausedTask?.pauseReason ||
+        aiResult.results[aiResult.results.length - 1]?.error ||
+        'تعذر توليد المسلسل عبر جميع مزودي الذكاء الاصطناعي.',
     );
-    rawJsonText = (response.text ?? '{}').trim();
   }
-
-  const parsed = JSON.parse(rawJsonText);
+  const rawJsonText = winning.text;
+  const parsed = parseJsonOrThrow(rawJsonText);
   const now = new Date().toISOString();
   const projectId = `proj-${Date.now()}`;
 
@@ -406,10 +278,8 @@ export async function generateEpisodeWithGemini(
   project: AnimeProject,
   episodeNumber: number,
   episodePrompt: string,
-  aiProvider: 'auto' | 'gemini' | 'openai' = 'auto',
+  aiProvider: AIProviderChoice = 'auto',
 ): Promise<Episode> {
-  const chosen = resolveProviderChoice(aiProvider)[0];
-
   const contextSummary = {
     title: project.title,
     world: project.world.worldName,
@@ -427,93 +297,28 @@ export async function generateEpisodeWithGemini(
   const basePrompt = `أنشئ سيناريو وStoryboard الحلقة رقم ${episodeNumber} للمسلسل التالي مع الالتزام التام باستمرارية الشخصيات والمعرفة السابقة:
 السياق: ${JSON.stringify(contextSummary)}
 ملخص الحلقة المطلوب: ${episodePrompt}
-أنشئ 3 مشاهد كاملة مع لقطات Storyboard وحوارات يابانية + روماجي + ترجمة عربية وإنجليزية.`;
+أنشئ 3 مشاهد كاملة مع لقطات Storyboard وحوارات يابانية + روماجي + ترجمة عربية وإنجليزية.
+أعد كائن JSON فقط يحتوي title و synopsis و scenes (مع shots و dialogues).`;
 
-  let rawJson = '{}';
-  if (chosen === 'openai') {
-    const oai = await runOpenAIChat({
-      prompt: `${basePrompt}\nأعد كائن JSON فقط يحتوي title و synopsis و scenes.`,
-      systemInstruction: 'Return strictly valid JSON object only.',
-      jsonMode: true,
-    });
-    rawJson = oai.text || '{}';
-  } else {
-    const ai = getGeminiClient();
-    const cfg = getEnvConfig();
-    const response = await withRetry(() =>
-      ai.models.generateContent({
-        model: cfg.geminiTextModel,
-        contents: basePrompt,
-        config: {
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              title: { type: Type.STRING },
-              synopsis: { type: Type.STRING },
-              scenes: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    sceneNumber: { type: Type.INTEGER },
-                    title: { type: Type.STRING },
-                    locationId: { type: Type.STRING },
-                    locationName: { type: Type.STRING },
-                    timeOfDay: { type: Type.STRING },
-                    summary: { type: Type.STRING },
-                    presentCharacterIds: { type: Type.ARRAY, items: { type: Type.STRING } },
-                    requiredKnowledgeFacts: { type: Type.ARRAY, items: { type: Type.STRING } },
-                    revealedFacts: { type: Type.ARRAY, items: { type: Type.STRING } },
-                    bgmTrack: { type: Type.STRING },
-                    shots: {
-                      type: Type.ARRAY,
-                      items: {
-                        type: Type.OBJECT,
-                        properties: {
-                          shotNumber: { type: Type.INTEGER },
-                          shotType: { type: Type.STRING },
-                          cameraMovement: { type: Type.STRING },
-                          lighting: { type: Type.STRING },
-                          backgroundDesc: { type: Type.STRING },
-                          characterActions: { type: Type.STRING },
-                          facialExpression: { type: Type.STRING },
-                          sfx: { type: Type.STRING },
-                          bgmMood: { type: Type.STRING },
-                          durationSec: { type: Type.NUMBER },
-                          transition: { type: Type.STRING },
-                          imagePrompt: { type: Type.STRING },
-                        },
-                      },
-                    },
-                    dialogues: {
-                      type: Type.ARRAY,
-                      items: {
-                        type: Type.OBJECT,
-                        properties: {
-                          characterId: { type: Type.STRING },
-                          characterName: { type: Type.STRING },
-                          japaneseText: { type: Type.STRING },
-                          romaji: { type: Type.STRING },
-                          arabicSubtitle: { type: Type.STRING },
-                          englishSubtitle: { type: Type.STRING },
-                          emotion: { type: Type.STRING },
-                          durationSec: { type: Type.NUMBER },
-                        },
-                      },
-                    },
-                  },
-                },
-              },
-            },
-          },
-        },
-      }),
+  const aiRes = await runMultiProviderWithFailover({
+    provider: aiProvider,
+    task: 'write',
+    stage: `Episode ${episodeNumber} Screenplay`,
+    prompt: basePrompt,
+    systemInstruction: 'Return strictly valid raw JSON object only.',
+    jsonMode: true,
+  });
+
+  const winner = aiRes.results.find((r) => r.ok && r.text);
+  if (!winner?.text) {
+    throw new Error(
+      aiRes.pausedTask?.pauseReason ||
+        aiRes.results[aiRes.results.length - 1]?.error ||
+        'تعذر توليد الحلقة عبر مزودي الذكاء الاصطناعي.',
     );
-    rawJson = (response.text ?? '{}').trim();
   }
 
-  const parsed = JSON.parse(rawJson);
+  const parsed = parseJsonOrThrow(winner.text);
   const scenes = hydrateScenes(parsed.scenes ?? [], project.characters);
 
   return {
@@ -532,91 +337,34 @@ export async function repairSceneWithGemini(
   episode: Episode,
   scene: Scene,
   repairInstruction: string,
-  aiProvider: 'auto' | 'gemini' | 'openai' = 'auto',
+  aiProvider: AIProviderChoice = 'auto',
 ): Promise<Scene> {
-  const chosen = resolveProviderChoice(aiProvider)[0];
-
   const prompt = `أعد بناء وإصلاح المشهد التالي فقط في الحلقة ${episode.episodeNumber} من أنمي "${project.title}":
 المشهد الحالي: ${JSON.stringify(scene)}
 سبب الإصلاح المطلوب: ${repairInstruction}
 الشخصيات المتاحة: ${JSON.stringify(project.characters.map((c) => ({ id: c.id, name: c.name, outfit: c.outfit })))}
-المواقع المتاحة: ${JSON.stringify(project.world.locations.map((l) => ({ id: l.id, name: l.name })))}`;
+المواقع المتاحة: ${JSON.stringify(project.world.locations.map((l) => ({ id: l.id, name: l.name })))}
+أعد JSON لكائن المشهد فقط.`;
 
-  let rawJson = '{}';
-  if (chosen === 'openai') {
-    const oai = await runOpenAIChat({
-      prompt: `${prompt}\nأعد JSON لكائن المشهد فقط.`,
-      systemInstruction: 'Return strictly valid JSON object only.',
-      jsonMode: true,
-    });
-    rawJson = oai.text || '{}';
-  } else {
-    const ai = getGeminiClient();
-    const cfg = getEnvConfig();
-    const response = await withRetry(() =>
-      ai.models.generateContent({
-        model: cfg.geminiTextModel,
-        contents: prompt,
-        config: {
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              sceneNumber: { type: Type.INTEGER },
-              title: { type: Type.STRING },
-              locationId: { type: Type.STRING },
-              locationName: { type: Type.STRING },
-              timeOfDay: { type: Type.STRING },
-              summary: { type: Type.STRING },
-              presentCharacterIds: { type: Type.ARRAY, items: { type: Type.STRING } },
-              requiredKnowledgeFacts: { type: Type.ARRAY, items: { type: Type.STRING } },
-              revealedFacts: { type: Type.ARRAY, items: { type: Type.STRING } },
-              bgmTrack: { type: Type.STRING },
-              shots: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    shotNumber: { type: Type.INTEGER },
-                    shotType: { type: Type.STRING },
-                    cameraMovement: { type: Type.STRING },
-                    lighting: { type: Type.STRING },
-                    backgroundDesc: { type: Type.STRING },
-                    characterActions: { type: Type.STRING },
-                    facialExpression: { type: Type.STRING },
-                    sfx: { type: Type.STRING },
-                    bgmMood: { type: Type.STRING },
-                    durationSec: { type: Type.NUMBER },
-                    transition: { type: Type.STRING },
-                    imagePrompt: { type: Type.STRING },
-                  },
-                },
-              },
-              dialogues: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    characterId: { type: Type.STRING },
-                    characterName: { type: Type.STRING },
-                    japaneseText: { type: Type.STRING },
-                    romaji: { type: Type.STRING },
-                    arabicSubtitle: { type: Type.STRING },
-                    englishSubtitle: { type: Type.STRING },
-                    emotion: { type: Type.STRING },
-                    durationSec: { type: Type.NUMBER },
-                  },
-                },
-              },
-            },
-          },
-        },
-      }),
+  const aiRes = await runMultiProviderWithFailover({
+    provider: aiProvider,
+    task: 'review',
+    stage: `Selective Scene Repair (S${scene.sceneNumber})`,
+    prompt,
+    systemInstruction: 'Return strictly valid raw JSON object only.',
+    jsonMode: true,
+  });
+
+  const winner = aiRes.results.find((r) => r.ok && r.text);
+  if (!winner?.text) {
+    throw new Error(
+      aiRes.pausedTask?.pauseReason ||
+        aiRes.results[aiRes.results.length - 1]?.error ||
+        'تعذر إصلاح المشهد عبر مزودي الذكاء الاصطناعي.',
     );
-    rawJson = (response.text ?? '{}').trim();
   }
 
-  const parsed = JSON.parse(rawJson);
+  const parsed = parseJsonOrThrow(winner.text);
   const hydrated = hydrateScenes(
     [{ ...parsed, id: scene.id, sceneNumber: scene.sceneNumber }],
     project.characters,

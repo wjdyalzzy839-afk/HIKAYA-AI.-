@@ -1,5 +1,9 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { ContinuityEngine } from './continuityEngine.ts';
+import { GENERATED_IMAGES_DIR } from './imageEngine.ts';
 import type { AnimeProject, Episode, QCCheckItem, QCReport } from './types.ts';
+import { GENERATED_VIDEOS_DIR } from './videoEngine.ts';
 
 export class QualityControlEngine {
   private readonly continuity: ContinuityEngine;
@@ -52,6 +56,25 @@ export class QualityControlEngine {
 
     const missingTransitionsScenes = scenes
       .filter((s) => s.shots.some((sh) => !sh.transition || !sh.lighting?.trim()))
+      .map((s) => s.id);
+
+    const missingAssetScenes = scenes
+      .filter((s) =>
+        s.shots.some((sh) => {
+          if (!sh.generatedImageUrl) return false;
+          const full = path.join(GENERATED_IMAGES_DIR, path.basename(sh.generatedImageUrl));
+          return !fs.existsSync(full);
+        }),
+      )
+      .map((s) => s.id);
+
+    const missingVideoFile = (episode.renderedVideos ?? []).some((vid) => {
+      const full = path.join(GENERATED_VIDEOS_DIR, path.basename(vid.videoUrl));
+      return !fs.existsSync(full);
+    });
+
+    const outOfOrderScenes = scenes
+      .filter((s, idx) => s.sceneNumber !== idx + 1 || s.shots.length === 0)
       .map((s) => s.id);
 
     const continuityErrorScenes = continuityIssues
@@ -109,13 +132,13 @@ export class QualityControlEngine {
       },
       {
         code: 'QC-05',
-        label: 'جودة التمثيل الصوتي الياباني (TTS WAV)',
+        label: 'جودة التمثيل الصوتي (TTS Audio)',
         passed: missingDialogueAudioScenes.length === 0 && scenes.length > 0,
         score: missingDialogueAudioScenes.length === 0 ? 100 : 75,
         details:
           missingDialogueAudioScenes.length === 0
-            ? 'تم توليد ملفات WAV اليابانية لجميع الحوارات.'
-            : `${missingDialogueAudioScenes.length} مشهد بانتظار توليد الصوت الياباني من استوديو الصوت.`,
+            ? 'تم توليد مقاطع الصوت لجميع الحوارات.'
+            : `${missingDialogueAudioScenes.length} مشهد بانتظار توليد الصوت من استوديو الصوت.`,
         affectedSceneIds: missingDialogueAudioScenes,
       },
       {
@@ -125,7 +148,7 @@ export class QualityControlEngine {
         score: missingLipSyncScenes.length === 0 && scenes.length > 0 ? 100 : 50,
         details:
           missingLipSyncScenes.length === 0
-            ? 'تم حساب مخطط الشفاه لكل سطر حوار ياباني.'
+            ? 'تم حساب مخطط الشفاه لكل سطر حوار.'
             : `${missingLipSyncScenes.length} مشهد يفتقر لمخطط حركة الشفاه.`,
         affectedSceneIds: missingLipSyncScenes,
       },
@@ -175,14 +198,36 @@ export class QualityControlEngine {
       },
       {
         code: 'QC-11',
-        label: 'جاهزية حزمة التصدير (ZIP + SRT + WebM)',
+        label: 'جاهزية حزمة التصدير (ZIP + SRT + MP4/WebM)',
         passed: scenes.length > 0 && continuityErrorScenes.length === 0,
         score: scenes.length > 0 && continuityErrorScenes.length === 0 ? 100 : 50,
         details:
           scenes.length > 0 && continuityErrorScenes.length === 0
-            ? 'الحلقة جاهزة لتصدير حزمة المشروع والترجمة ومشاهد WebM.'
+            ? 'الحلقة جاهزة لتصدير حزمة المشروع والترجمة ومقاطع الفيديو.'
             : 'يرجى حل أخطاء الاستمرارية أولاً.',
         affectedSceneIds: Array.from(new Set(continuityErrorScenes)),
+      },
+      {
+        code: 'QC-12',
+        label: 'سلامة ملفات الصور والفيديو المرتبطة على الخادم',
+        passed: missingAssetScenes.length === 0 && !missingVideoFile,
+        score: missingAssetScenes.length === 0 && !missingVideoFile ? 100 : 35,
+        details:
+          missingAssetScenes.length === 0 && !missingVideoFile
+            ? 'جميع روابط الصور المولدة وملفات الفيديو MP4 موجودة فعلياً على القرص.'
+            : 'تم رصد رابط صورة أو ملف MP4 مفقود من مجلد data/generated.',
+        affectedSceneIds: missingAssetScenes,
+      },
+      {
+        code: 'QC-13',
+        label: 'تسلسل المشاهد وتماسك ترتيب اللقطات',
+        passed: outOfOrderScenes.length === 0 && scenes.length > 0,
+        score: outOfOrderScenes.length === 0 && scenes.length > 0 ? 100 : 65,
+        details:
+          outOfOrderScenes.length === 0
+            ? 'ترقيم المشاهد وتسلسل اللقطات متسقان دون فجوات.'
+            : `${outOfOrderScenes.length} مشهد به خلل في الترقيم أو خلو من اللقطات.`,
+        affectedSceneIds: outOfOrderScenes,
       },
     ];
 

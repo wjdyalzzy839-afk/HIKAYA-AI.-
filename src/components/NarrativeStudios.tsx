@@ -23,10 +23,13 @@ export const StoryStudioView: React.FC<NarrativeProps> = ({
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
   // Unified AI Workbench state
-  const [aiTask, setAiTask] = useState<'analyze' | 'write' | 'rewrite' | 'summarize' | 'generate' | 'chat'>('analyze');
-  const [aiChoice, setAiChoice] = useState<'auto' | 'openai' | 'gemini' | 'both'>('both');
+  const [aiTask, setAiTask] = useState<
+    'analyze' | 'write' | 'rewrite' | 'summarize' | 'generate' | 'review' | 'code' | 'chat'
+  >('analyze');
+  const [aiChoice, setAiChoice] = useState<'auto' | 'gemini' | 'openai' | 'both'>('auto');
   const [aiInput, setAiInput] = useState('');
   const [aiResults, setAiResults] = useState<any[] | null>(null);
+  const [aiFailoverBanner, setAiFailoverBanner] = useState<string | null>(null);
   const [aiRunning, setAiRunning] = useState(false);
 
   const handleSave = async () => {
@@ -67,6 +70,7 @@ export const StoryStudioView: React.FC<NarrativeProps> = ({
     if (!aiInput.trim()) return;
     setAiRunning(true);
     setAiResults(null);
+    setAiFailoverBanner(null);
     try {
       const res = await fetch('/api/ai/run', {
         method: 'POST',
@@ -84,6 +88,11 @@ export const StoryStudioView: React.FC<NarrativeProps> = ({
       });
       const data = await res.json();
       setAiResults(data.results ?? [{ provider: aiChoice, ok: false, error: data.error }]);
+      if (data.failoverUsed && data.usedProvider && data.usedProvider !== 'none') {
+        setAiFailoverBanner(`تم تفعيل التحويل التلقائي (Failover) وإكمال المهمة عبر ${String(data.usedProvider).toUpperCase()}.`);
+      } else if (data.pausedTask) {
+        setAiFailoverBanner('تعذر التنفيذ على المزودات النشطة — تم حفظ المهمة في قائمة المهام الموقوفة لإعادة الاستئناف من AI Providers Management.');
+      }
     } catch (err: any) {
       setAiResults([{ provider: aiChoice, ok: false, error: err?.message || 'فشل الاتصال بالخادم.' }]);
     } finally {
@@ -97,7 +106,7 @@ export const StoryStudioView: React.FC<NarrativeProps> = ({
         <div>
           <h2 className="text-2xl font-bold text-slate-100">استوديو الذكاء القصصي (Story Studio)</h2>
           <p className="text-sm text-slate-400">
-            تحرير الحبكة الرئيسية والفرعية وتوليد الحلقات وتشغيل مختبر OpenAI & Gemini الموحد.
+            تحرير الحبكة الرئيسية والفرعية وتوليد الحلقات وتشغيل محرك Multi-Provider AI (Google Gemini / OpenAI ChatGPT).
           </p>
         </div>
         <button
@@ -178,7 +187,7 @@ export const StoryStudioView: React.FC<NarrativeProps> = ({
                 onChange={(e) => setEpisodeProvider(e.target.value as 'auto' | 'gemini' | 'openai')}
                 className="rounded border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs text-slate-200"
               >
-                <option value="auto">تلقائي (Auto)</option>
+                <option value="auto">تلقائي مع Failover (Auto)</option>
                 <option value="gemini">Google Gemini</option>
                 <option value="openai">OpenAI ChatGPT</option>
               </select>
@@ -203,13 +212,15 @@ export const StoryStudioView: React.FC<NarrativeProps> = ({
         </div>
       </div>
 
-      {/* Unified AI Workbench: OpenAI ChatGPT + Google Gemini */}
+      {/* Unified AI Workbench: Google Gemini + OpenAI ChatGPT */}
       <div className="rounded-lg border border-slate-800 bg-[#0B101B] p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h3 className="font-semibold text-sky-400">طبقة الذكاء الموحدة (OpenAI ChatGPT & Google Gemini)</h3>
+            <h3 className="font-semibold text-sky-400">
+              محرك الذكاء متعدد المزوّدات (Google Gemini / OpenAI ChatGPT)
+            </h3>
             <p className="text-xs text-slate-400 mt-0.5">
-              قراءة وتحليل وكتابة وإعادة صياغة وتلخيص وتوليد المحتوى عبر الخادم الخلفي مع التبديل أو التشغيل المتوازي.
+              قراءة وتحليل وكتابة ومراجعة وبرمجة عبر الخادم الخلفي مع التحويل التلقائي (Failover) أو التشغيل المتوازي.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -219,10 +230,12 @@ export const StoryStudioView: React.FC<NarrativeProps> = ({
               className="rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-200"
             >
               <option value="analyze">قراءة وتحليل (Analyze)</option>
-              <option value="write">كتابة إبداعية (Write)</option>
+              <option value="write">كتابة إبداعية وسيناريو (Write)</option>
               <option value="rewrite">إعادة صياغة (Rewrite)</option>
               <option value="summarize">تلخيص (Summarize)</option>
               <option value="generate">توليد محتوى (Generate)</option>
+              <option value="review">مراجعة وتحسين (Review)</option>
+              <option value="code">كتابة ومراجعة الكود (Code)</option>
               <option value="chat">محادثة مباشرة (Chat)</option>
             </select>
             <select
@@ -230,10 +243,10 @@ export const StoryStudioView: React.FC<NarrativeProps> = ({
               onChange={(e) => setAiChoice(e.target.value as typeof aiChoice)}
               className="rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-200"
             >
-              <option value="both">OpenAI + Gemini معاً</option>
-              <option value="openai">OpenAI ChatGPT فقط</option>
+              <option value="auto">تلقائي + تحويل تلقائي (Auto Failover)</option>
+              <option value="both">تشغيل الاثنين معاً (Gemini + ChatGPT)</option>
               <option value="gemini">Google Gemini فقط</option>
-              <option value="auto">اختيار تلقائي</option>
+              <option value="openai">OpenAI ChatGPT فقط</option>
             </select>
           </div>
         </div>
@@ -242,7 +255,7 @@ export const StoryStudioView: React.FC<NarrativeProps> = ({
           rows={3}
           value={aiInput}
           onChange={(e) => setAiInput(e.target.value)}
-          placeholder="أدخل النص أو البيانات لتحليلها، تلخيصها، إعادة صياغتها، أو كتابة مشهد جديد..."
+          placeholder="أدخل النص أو البيانات لتحليلها، تلخيصها، مراجعتها، أو كتابة مشهد جديد..."
           className="w-full rounded-md border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100"
         />
 
@@ -258,8 +271,14 @@ export const StoryStudioView: React.FC<NarrativeProps> = ({
           </button>
         </div>
 
+        {aiFailoverBanner && (
+          <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-4 py-2 text-xs text-amber-300">
+            {aiFailoverBanner}
+          </div>
+        )}
+
         {aiResults && (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-2">
             {aiResults.map((res, idx) => (
               <div
                 key={idx}

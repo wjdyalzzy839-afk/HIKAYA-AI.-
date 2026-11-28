@@ -8,6 +8,7 @@ import {
   FolderOpen,
   Globe,
   Image as ImageIcon,
+  KeyRound,
   Layers,
   LayoutDashboard,
   Mic,
@@ -18,6 +19,7 @@ import {
   Users,
   Volume2,
 } from 'lucide-react';
+import { ProvidersManagementView } from './components/ProvidersManagementView.tsx';
 import {
   AudioStudioView,
   EditingStudioView,
@@ -65,6 +67,7 @@ const NAV_ITEMS: { id: StudioSectionId; label: string; icon: React.ComponentType
   { id: 'qc', label: 'Quality Control', icon: CheckCircle2 },
   { id: 'export', label: 'Export Center', icon: Archive },
   { id: 'library', label: 'Project Library', icon: FolderOpen },
+  { id: 'ai-providers', label: 'AI Providers Management', icon: KeyRound },
   { id: 'settings', label: 'Settings', icon: Settings },
 ];
 
@@ -132,7 +135,7 @@ export function App() {
   };
 
   const handleCreateProject = async (payload: {
-    mode: 'gemini' | 'openai' | 'local';
+    mode: 'auto' | 'gemini' | 'openai' | 'local';
     title: string;
     japaneseTitle: string;
     genre: string;
@@ -141,7 +144,11 @@ export function App() {
     const res = await fetch('/api/studio/projects', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
+      body: JSON.stringify(
+        payload.mode === 'auto'
+          ? { ...payload, mode: 'ai', aiProvider: 'auto' }
+          : payload,
+      ),
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'تعذر إنشاء المشروع.');
@@ -311,11 +318,19 @@ export function App() {
           )}
 
           {activeSection === 'image' && activeEpisode && (
-            <ImageStudioView project={activeProject} activeEpisode={activeEpisode} />
+            <ImageStudioView
+              project={activeProject}
+              activeEpisode={activeEpisode}
+              onRefreshProject={handleRefreshProject}
+            />
           )}
 
           {activeSection === 'animation' && activeEpisode && (
-            <AnimationStudioView project={activeProject} activeEpisode={activeEpisode} />
+            <AnimationStudioView
+              project={activeProject}
+              activeEpisode={activeEpisode}
+              onRefreshProject={handleRefreshProject}
+            />
           )}
 
           {activeSection === 'voice' && activeEpisode && (
@@ -332,7 +347,11 @@ export function App() {
           )}
 
           {activeSection === 'editing' && activeEpisode && (
-            <EditingStudioView project={activeProject} activeEpisode={activeEpisode} />
+            <EditingStudioView
+              project={activeProject}
+              activeEpisode={activeEpisode}
+              onRefreshProject={handleRefreshProject}
+            />
           )}
 
           {activeSection === 'qc' && activeEpisode && (
@@ -357,6 +376,14 @@ export function App() {
                 setActiveSection('dashboard');
               }}
               onDeleteProject={handleDeleteProject}
+            />
+          )}
+
+          {activeSection === 'ai-providers' && (
+            <ProvidersManagementView
+              activeProject={activeProject}
+              onChanged={loadAll}
+              onRefreshProject={handleRefreshProject}
             />
           )}
 
