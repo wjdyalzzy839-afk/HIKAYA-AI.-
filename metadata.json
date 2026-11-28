@@ -1,0 +1,8 @@
+{
+  "name": "HIKAYA AI STUDIO",
+  "description": "HIKAYA-STUDIO-GOOGLE-V5: Complete AI Anime Production Studio built on top of the preserved HIKAYA AI knowledge, continuity, screenplay, voice, and export engines.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
