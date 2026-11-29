@@ -105,6 +105,10 @@ export function App() {
     authenticated: false,
   });
   const [loading, setLoading] = useState(true);
+  const [saveState, setSaveState] = useState<{
+    status: 'idle' | 'saving' | 'saved' | 'error';
+    message?: string;
+  }>({ status: 'idle' });
 
   const loadAll = useCallback(async (tokenOverride?: string | null) => {
     const tokenToUse = tokenOverride !== undefined ? tokenOverride : adminToken;
@@ -159,11 +163,28 @@ export function App() {
 
   const handleSaveProject = async (updated: AnimeProject) => {
     setProjects((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
-    await fetch(`/api/studio/projects/${updated.id}`, {
-      method: 'PUT',
-      headers: getAuthHeaders(true),
-      body: JSON.stringify(updated),
-    });
+    setSaveState({ status: 'saving' });
+    try {
+      const res = await fetch(`/api/studio/projects/${updated.id}`, {
+        method: 'PUT',
+        headers: getAuthHeaders(true),
+        body: JSON.stringify(updated),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || 'تعذر حفظ المشروع على الخادم.');
+      }
+      if (data.project) {
+        setProjects((prev) => prev.map((p) => (p.id === data.project.id ? data.project : p)));
+      }
+      setSaveState({ status: 'saved', message: 'تم الحفظ' });
+      setTimeout(() => {
+        setSaveState((prev) => (prev.status === 'saved' ? { status: 'idle' } : prev));
+      }, 2200);
+    } catch (err: any) {
+      setSaveState({ status: 'error', message: err?.message || 'فشل الحفظ' });
+      throw err;
+    }
   };
 
   const handleRefreshProject = (updated: AnimeProject) => {
@@ -171,7 +192,7 @@ export function App() {
   };
 
   const handleCreateProject = async (payload: {
-    mode: 'auto' | 'gemini' | 'openai' | 'local';
+    mode: 'auto' | 'gemini' | 'openai' | 'hikaya-local' | 'local';
     title: string;
     japaneseTitle: string;
     genre: string;
@@ -198,7 +219,7 @@ export function App() {
 
   const handleGenerateEpisode = async (
     prompt: string,
-    aiProvider: 'auto' | 'gemini' | 'openai' = 'auto',
+    aiProvider: 'auto' | 'gemini' | 'openai' | 'hikaya-local' = 'auto',
   ) => {
     if (!activeProject) return;
     const res = await fetch(`/api/studio/projects/${activeProject.id}/episodes/generate`, {
@@ -333,18 +354,43 @@ export function App() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            {saveState.status !== 'idle' && (
+              <span
+                className={`hidden md:inline-block text-[11px] font-mono px-2 py-1 rounded border ${
+                  saveState.status === 'error'
+                    ? 'border-rose-500/40 bg-rose-500/10 text-rose-300'
+                    : saveState.status === 'saving'
+                      ? 'border-sky-500/40 bg-sky-500/10 text-sky-300'
+                      : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+                }`}
+              >
+                {saveState.status === 'saving'
+                  ? 'جاري الحفظ...'
+                  : saveState.status === 'saved'
+                    ? 'تم الحفظ ✓'
+                    : saveState.message}
+              </span>
+            )}
             <button
               type="button"
               onClick={() => navigateTo('ai-providers')}
               className={`hidden sm:inline-flex items-center gap-1 rounded-md border px-2.5 py-1.5 text-[11px] font-mono whitespace-nowrap shrink-0 ${
                 authStatus.authenticated
-                  ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+                  ? authStatus.role === 'member'
+                    ? 'border-sky-500/40 bg-sky-500/10 text-sky-300'
+                    : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
                   : 'border-slate-700 bg-slate-900 text-slate-400 hover:text-slate-200'
               }`}
-              title="حالة جلسة المسؤول"
+              title="حالة الجلسة والصلاحية"
             >
               <ShieldCheck className="w-3.5 h-3.5" />
-              <span>{authStatus.authenticated ? 'ADMIN' : 'SESSION'}</span>
+              <span>
+                {authStatus.authenticated
+                  ? authStatus.role === 'member'
+                    ? 'MEMBER'
+                    : 'ADMIN'
+                  : 'SESSION'}
+              </span>
             </button>
             <button
               type="button"
@@ -378,6 +424,7 @@ export function App() {
           {activeSection === 'story' && (
             <StoryStudioView
               project={activeProject}
+              adminToken={adminToken}
               onSaveProject={handleSaveProject}
               onGenerateEpisode={handleGenerateEpisode}
             />
@@ -395,6 +442,7 @@ export function App() {
             <ScreenplayStudioView
               project={activeProject}
               activeEpisode={activeEpisode}
+              adminToken={adminToken}
               onSaveProject={handleSaveProject}
             />
           )}
@@ -511,6 +559,7 @@ export function App() {
               audit={audit}
               providers={providers}
               jobs={jobs}
+              adminToken={adminToken}
               envStatus={envStatus}
             />
           )}

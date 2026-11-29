@@ -288,7 +288,7 @@ export function createRequireAdminMiddleware(
   return (req: Request, res: Response, next: NextFunction): void => {
     const token = extractBearerToken(req);
     const verified = token ? authManager.verifyToken(token) : { valid: false };
-    if (!verified.valid || verified.role !== 'admin') {
+    if (!verified.valid) {
       securityLogger?.record({
         action: 'admin_auth_denied',
         outcome: 'denied',
@@ -299,6 +299,21 @@ export function createRequireAdminMiddleware(
         error: 'يلزم تسجيل دخول المسؤول (Admin Session) لتنفيذ هذا الإجراء الحساس.',
         authRequired: true,
         authMode: authManager.getAuthMode(),
+      });
+      return;
+    }
+    if (verified.role !== 'admin') {
+      securityLogger?.record({
+        action: 'admin_role_forbidden',
+        outcome: 'denied',
+        actor: `workspace:${verified.workspaceId || DEFAULT_WORKSPACE_ID}`,
+        workspaceId: verified.workspaceId,
+        details: `رفض صلاحيات المسؤول لعضو محدود الصلاحيات (${verified.role}) على ${req.method} ${req.path}`,
+      });
+      res.status(403).json({
+        error: 'هذا الإجراء مقتصر على دور المسؤول (Admin) فقط ولا يُسمح به لدور المستخدم/العضو.',
+        requiredRole: 'admin',
+        currentRole: verified.role,
       });
       return;
     }
@@ -476,6 +491,35 @@ export function validateExternalHttpUrl(
   return { valid: true, parsed };
 }
 
+function hasDangerousKeysOrPaths(node: unknown, depth = 0): string | null {
+  if (depth > 25 || node === null || node === undefined) return null;
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      const hit = hasDangerousKeysOrPaths(item, depth + 1);
+      if (hit) return hit;
+    }
+    return null;
+  }
+  if (typeof node === 'object') {
+    for (const key of Object.getOwnPropertyNames(node)) {
+      if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
+        return `تم رفض الملف لاحتوائه على مفتاح غير آمن (${key}).`;
+      }
+      const val = (node as Record<string, unknown>)[key];
+      if (
+        typeof val === 'string' &&
+        /fileName|imageUrl|videoUrl|referenceImageUrl|generatedImageUrl/i.test(key) &&
+        (val.includes('..') || val.includes('\0') || val.includes('\\'))
+      ) {
+        return `تم رفض الملف لاحتوائه على مسار ملف غير آمن في الحقل ${key}.`;
+      }
+      const hit = hasDangerousKeysOrPaths(val, depth + 1);
+      if (hit) return hit;
+    }
+  }
+  return null;
+}
+
 export function validateUploadedBackupPayload(
   payload: unknown,
   maxBytes = 10 * 1024 * 1024,
@@ -486,6 +530,10 @@ export function validateUploadedBackupPayload(
   const serialized = JSON.stringify(payload);
   if (Buffer.byteLength(serialized, 'utf8') > maxBytes) {
     return { valid: false, reason: 'تجاوز ملف النسخة الاحتياطية الحد الأقصى المسموح به (10 MB).' };
+  }
+  const securityHit = hasDangerousKeysOrPaths(payload);
+  if (securityHit) {
+    return { valid: false, reason: securityHit };
   }
   const obj = payload as Record<string, unknown>;
   if (

@@ -1,5 +1,6 @@
 import { runMultiProviderWithFailover, type AIProviderChoice } from './aiRouter.ts';
 import { generateVisemeTimeline } from './lipSyncEngine.ts';
+import { generateLocalGroundedDraft } from './localModelBridge.ts';
 import type {
   AnimeProject,
   CharacterIdentityProfile,
@@ -108,6 +109,342 @@ function parseJsonOrThrow(rawText: string): any {
   return JSON.parse(cleaned || '{}');
 }
 
+export function generateSeriesWithLocalModel(
+  premise: string,
+  genre: string,
+  titleHint?: string,
+): AnimeProject {
+  const draft = generateLocalGroundedDraft(premise, genre, titleHint);
+  const now = new Date().toISOString();
+  const projectId = `proj-local-${Date.now()}`;
+  const characters: CharacterIdentityProfile[] = [
+    {
+      id: 'char-local-1',
+      name: 'رائد المأربي',
+      japaneseName: 'ライド',
+      role: 'protagonist',
+      narrativeAge: '19 سنة',
+      speechDialect: 'فصحى سردية متزنة',
+      introducedInEpisode: 1,
+      introducedInScene: 1,
+      appearance: 'شاب بملامح حادة ومعطف رحّالة داكن',
+      face: 'عينان يقظتان',
+      eyeColor: 'أزرق كهربائي',
+      hair: 'أسود قصير',
+      outfit: 'معطف أرشيف كحلي بحزام نحاسي',
+      relativeHeight: '175 سم',
+      voiceProfile: {
+        gender: 'male',
+        geminiVoiceName: 'Charon',
+        tone: 'واضحة وهادئة',
+        pitchStyle: 'متوسط العمق',
+      },
+      personality: 'باحث ميداني دقيق يرفض الادعاءات غير الموثقة.',
+      backstory: 'ترعرع بين المخطوطات التاريخية.',
+      skills: ['تحليل المصادر', 'رسم الخرائط'],
+      knownFacts: draft.factsUsed,
+      participatedEvents: ['الحلقة 1'],
+      evolutionNotes: ['التحول من الحذر إلى قيادة التحقيق.'],
+      relationships: [
+        {
+          targetCharacterId: 'char-local-2',
+          targetName: 'سلمى الحميرية',
+          relation: 'شريكة التحقيق',
+          trustLevel: 85,
+          notes: 'ثقة علمية متبادلة.',
+        },
+      ],
+      referenceSheet: {
+        frontPoseDesc: 'وقفة أمامية يحمل مخطوطة بحثية',
+        sidePoseDesc: 'منظور جانبي يُظهر المعطف الكحلي',
+        backPoseDesc: 'منظور خلفي متوازن',
+        expressions: ['محايد', 'تركيز', 'دهشة', 'حسم'],
+        palette: {
+          primary: '#0EA5E9',
+          secondary: '#1E293B',
+          hair: '#0F172A',
+          eyes: '#38BDF8',
+          skin: '#ECC4A3',
+          accent: '#D4AF37',
+        },
+      },
+    },
+    {
+      id: 'char-local-2',
+      name: 'سلمى الحميرية',
+      japaneseName: 'サルマ',
+      role: 'supporting',
+      narrativeAge: '20 سنة',
+      speechDialect: 'أكاديمية دقيقة',
+      introducedInEpisode: 1,
+      introducedInScene: 1,
+      appearance: 'باحثة آثار برداء داكن ومشبك ذهبي',
+      face: 'ملامح هادئة ونظرة تحليلية',
+      eyeColor: 'عنبر ذهبي',
+      hair: 'بني داكن بضفيرة جانبية',
+      outfit: 'عباءة باحثين كحلية بتفاصيل ذهبية',
+      relativeHeight: '166 سم',
+      voiceProfile: {
+        gender: 'female',
+        geminiVoiceName: 'Kore',
+        tone: 'رصينة ومعبرة',
+        pitchStyle: 'نبرة أنثوية واضحة',
+      },
+      personality: 'منهجية وحريصة على صحة الروايات.',
+      backstory: 'مختصة في النقوش والمصادر.',
+      skills: ['نقد المصادر', 'فك الرموز'],
+      knownFacts: draft.factsUsed,
+      participatedEvents: ['الحلقة 1'],
+      evolutionNotes: ['تعميق الثقة بشريكها عند مواجهة الغموض.'],
+      relationships: [
+        {
+          targetCharacterId: 'char-local-1',
+          targetName: 'رائد المأربي',
+          relation: 'زميل البحث',
+          trustLevel: 85,
+          notes: 'تعاون ميداني.',
+        },
+      ],
+      referenceSheet: {
+        frontPoseDesc: 'وقفة أمامية تحمل دفتر تحقيق',
+        sidePoseDesc: 'منظور جانبي للضفيرة والمشبك',
+        backPoseDesc: 'منظور خلفي للرداء الكحلي',
+        expressions: ['محايد', 'حذر', 'تركيز', 'فرح'],
+        palette: {
+          primary: '#1E293B',
+          secondary: '#0F172A',
+          hair: '#3E2723',
+          eyes: '#F59E0B',
+          skin: '#F3D2B8',
+          accent: '#D4AF37',
+        },
+      },
+    },
+  ];
+
+  const scenes: Scene[] = draft.scenes.map((sc, idx) => ({
+    id: `scene-local-${Date.now()}-${idx + 1}`,
+    sceneNumber: sc.sceneNumber,
+    title: sc.title,
+    locationId: `loc-local-${idx + 1}`,
+    locationName: sc.locationName,
+    timeOfDay: sc.timeOfDay,
+    summary: sc.summary,
+    presentCharacterIds: ['char-local-1', 'char-local-2'],
+    requiredKnowledgeFacts: idx === 0 ? draft.factsUsed.slice(0, 1) : [],
+    revealedFacts: idx === 1 ? draft.factsUsed.slice(0, 1) : [],
+    sfx: ['ambient_wind'],
+    bgmTrack: idx === 1 ? 'tension_taiko' : 'mystery_ambience',
+    status: 'ready',
+    shots: [
+      {
+        id: `shot-local-${idx + 1}-1`,
+        shotNumber: 1,
+        shotType: 'wide',
+        cameraMovement: 'pan-right',
+        lighting: 'إضاءة درامية متدرجة مع ظلال زرقاء',
+        backgroundDesc: sc.locationName,
+        characterActions: 'وقفة استكشافية وحوار تفاعلي',
+        facialExpression: 'تركيز وفضول',
+        sfx: 'رياح هادئة',
+        bgmMood: 'غموض متصاعد',
+        durationSec: 4,
+        transition: 'fade',
+        imagePrompt: `Anime wide shot of ${sc.locationName}, dramatic cel shading, golden & deep blue lighting`,
+      },
+      {
+        id: `shot-local-${idx + 1}-2`,
+        shotNumber: 2,
+        shotType: 'close-up',
+        cameraMovement: 'zoom-in',
+        lighting: 'تركيز ضوئي على تعابير الوجه',
+        backgroundDesc: `تفاصيل من ${sc.locationName}`,
+        characterActions: 'حوار حاسم وتفاعل مع الدليل',
+        facialExpression: 'إصرار',
+        sfx: 'رنين خفيف',
+        bgmMood: 'توتر درامي',
+        durationSec: 4,
+        transition: 'cut',
+        imagePrompt: `Anime close-up portrait in ${sc.locationName}, high contrast shading`,
+      },
+    ],
+    dialogues: [
+      {
+        id: `dlg-local-${idx + 1}-1`,
+        characterId: idx % 2 === 0 ? 'char-local-1' : 'char-local-2',
+        characterName: idx % 2 === 0 ? 'رائد المأربي' : 'سلمى الحميرية',
+        japaneseText: sc.japaneseLine,
+        romaji: sc.romajiLine,
+        arabicSubtitle: sc.arabicLine,
+        englishSubtitle: sc.summary,
+        emotion: idx === 1 ? 'fear' : 'neutral',
+        durationSec: 4,
+        visemes: generateVisemeTimeline(sc.romajiLine, 4, idx === 1 ? 'fear' : 'neutral'),
+      },
+    ],
+  }));
+
+  return {
+    id: projectId,
+    version: 'HIKAYA-STUDIO-GOOGLE-V5',
+    title: draft.title,
+    japaneseTitle: 'ヒカヤ・ローカル草案',
+    genre,
+    premise,
+    mainPlot: draft.summaryText,
+    subPlots: ['التحقق من صحة المصادر التاريخية قبل البناء الدرامي.'],
+    themes: ['الأمانة المعرفية', 'الدراما المتماسكة'],
+    world: {
+      worldName: 'عالم حكاية الموثق',
+      era: 'تاريخي موازٍ',
+      geography: draft.factsUsed[0] || 'إقليم تاريخي موثق',
+      history: draft.factsUsed.join(' '),
+      internalRules: ['عدم تمرير أي معلومة غير متاحة للشخصيات في المشهد.'],
+      factions: ['حراس الأرشيف'],
+      locations: scenes.map((s) => ({
+        id: s.locationId,
+        name: s.locationName,
+        type: 'موقع درامي',
+        description: s.summary,
+        lightingMood: 'تباين ذهبي وأزرق ليلي',
+        atmosphereColor: '#0F172A',
+      })),
+    },
+    characters,
+    continuity: {
+      timeline: scenes.map((s, idx) => ({
+        id: `tl-${s.id}`,
+        order: idx + 1,
+        episodeNumber: 1,
+        sceneNumber: s.sceneNumber,
+        title: s.title,
+        description: s.summary,
+        involvedCharacterIds: s.presentCharacterIds,
+        locationName: s.locationName,
+        factsEstablished: s.revealedFacts,
+        dependencies: idx > 0 ? [`tl-${scenes[idx - 1].id}`] : [],
+      })),
+      characterKnowledge: Object.fromEntries(characters.map((c) => [c.id, [...c.knownFacts]])),
+      sceneHistory: scenes.map((s) => ({
+        sceneId: s.id,
+        episodeNumber: 1,
+        summary: s.summary,
+      })),
+      locationHistory: scenes.map((s) => ({
+        locationName: s.locationName,
+        episodeNumber: 1,
+        sceneNumber: s.sceneNumber,
+      })),
+      eventDependencies: scenes
+        .slice(1)
+        .map((s, idx) => ({ eventId: `tl-${s.id}`, dependsOnEventId: `tl-${scenes[idx].id}` })),
+      relationshipChanges: [],
+      storyFacts: draft.factsUsed.map((fact, idx) => ({
+        id: `fact-local-${idx}`,
+        fact,
+        verifiedByHikaya: true,
+      })),
+    },
+    episodes: [
+      {
+        id: `ep-local-${Date.now()}-1`,
+        seasonNumber: 1,
+        episodeNumber: 1,
+        title: 'الحلقة الأولى: مسودة حكاية المحلية',
+        synopsis: draft.summaryText,
+        scenes,
+        status: 'scripted',
+      },
+    ],
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+export function generateEpisodeWithLocalModel(
+  project: AnimeProject,
+  episodeNumber: number,
+  episodePrompt: string,
+): Episode {
+  const draft = generateLocalGroundedDraft(episodePrompt, project.genre, project.title);
+  const baseChar = project.characters[0];
+  const scenes: Scene[] = draft.scenes.map((sc, idx) => ({
+    id: `scene-local-ep-${Date.now()}-${idx + 1}`,
+    sceneNumber: sc.sceneNumber,
+    title: sc.title,
+    locationId: project.world.locations[idx % Math.max(1, project.world.locations.length)]?.id || 'loc-1',
+    locationName:
+      project.world.locations[idx % Math.max(1, project.world.locations.length)]?.name ||
+      sc.locationName,
+    timeOfDay: sc.timeOfDay,
+    summary: sc.summary,
+    presentCharacterIds: baseChar ? [baseChar.id] : [],
+    requiredKnowledgeFacts: [],
+    revealedFacts: idx === 1 && draft.factsUsed[0] ? [draft.factsUsed[0]] : [],
+    sfx: ['ambient_wind'],
+    bgmTrack: idx === 1 ? 'tension_taiko' : 'mystery_ambience',
+    status: 'ready',
+    shots: [
+      {
+        id: `shot-local-ep-${idx + 1}-1`,
+        shotNumber: 1,
+        shotType: 'wide',
+        cameraMovement: 'pan-right',
+        lighting: 'إضاءة درامية متوازنة',
+        backgroundDesc: sc.locationName,
+        characterActions: 'حركة استكشافية للشخصية',
+        facialExpression: 'تركيز',
+        sfx: 'نسيم',
+        bgmMood: 'غموض',
+        durationSec: 4,
+        transition: 'fade',
+        imagePrompt: `Anime wide shot, ${sc.locationName}, dramatic lighting`,
+      },
+      {
+        id: `shot-local-ep-${idx + 1}-2`,
+        shotNumber: 2,
+        shotType: 'close-up',
+        cameraMovement: 'zoom-in',
+        lighting: 'تباين درامي',
+        backgroundDesc: sc.locationName,
+        characterActions: 'حوار حاسم',
+        facialExpression: 'تصميم',
+        sfx: 'صدى خفيف',
+        bgmMood: 'تشويق',
+        durationSec: 4,
+        transition: 'cut',
+        imagePrompt: `Anime close-up shot, dramatic expression`,
+      },
+    ],
+    dialogues: baseChar
+      ? [
+          {
+            id: `dlg-local-ep-${idx + 1}-1`,
+            characterId: baseChar.id,
+            characterName: baseChar.name,
+            japaneseText: sc.japaneseLine,
+            romaji: sc.romajiLine,
+            arabicSubtitle: sc.arabicLine,
+            englishSubtitle: sc.summary,
+            emotion: 'neutral',
+            durationSec: 4,
+            visemes: generateVisemeTimeline(sc.romajiLine, 4, 'neutral'),
+          },
+        ]
+      : [],
+  }));
+
+  return {
+    id: `ep-local-${Date.now()}-${episodeNumber}`,
+    seasonNumber: project.episodes[project.episodes.length - 1]?.seasonNumber ?? 1,
+    episodeNumber,
+    title: `الحلقة ${episodeNumber}: مسودة حكاية المحلية`,
+    synopsis: draft.summaryText,
+    scenes,
+    status: 'scripted',
+  };
+}
+
 export async function generateSeriesFromPremise(
   premise: string,
   genre: string,
@@ -120,14 +457,14 @@ export async function generateSeriesFromPremise(
 - التصنيف: ${genre}
 - تلميح العنوان: ${titleHint || 'غير محدد'}
 
-المتطلبات الدقيقة:
-1. اكتب القصة، تاريخ العالم، القوانين الداخلية، المواقع، الفصائل، والشخصيات باللغة العربية الفصحى الدقيقة.
-2. أنشئ 3 شخصيات مكتملة الهوية (Character Identity Profile) بألوان HEX متناسقة للملابس والشعر والعيون والبشرة (مهم جداً للرسم الثابت).
-3. أنشئ الحلقة الأولى بـ 3 مشاهد متسلسلة زمنياً، كل مشهد يحتوي على لقطتين Storyboard على الأقل وسطري حوار على الأقل.
-4. يجب أن يكون نص الحوار الأصلي باللغة اليابانية الطبيعية للأنمي (japaneseText) مع الرومادجي (romaji) والترجمة العربية (arabicSubtitle) والإنجليزية (englishSubtitle).
+المتطلبات الدقيقة لجودة القصة والسيناريو:
+1. اكتب القصة، الحبكات الفرعية، تاريخ العالم، القوانين الداخلية، المواقع، الفصائل، والشخصيات باللغة العربية الفصحى الدقيقة دون تكرار.
+2. أنشئ 3 شخصيات مكتملة الهوية (Character Identity Profile) مع تحديد أسلوب كلام مميز لكل شخصية (speechDialect) وعلاقاتها وتطورها النفسي وألوان HEX متناسقة للملابس والشعر والعيون والبشرة.
+3. أنشئ الحلقة الأولى بـ 3 مشاهد متصاعدة درامياً (تمهيد ثم تصاعد ثم ذروة/تشويق) دون تكرار، وكل مشهد يحتوي على لقطتين Storyboard على الأقل وسطري حوار مرتبطين بشخصية المتحدث ومشاعره.
+4. اجعل نص الحوار الأصلي باللغة اليابانية الطبيعية للأنمي (japaneseText) مع الرومادجي (romaji) والترجمة العربية (arabicSubtitle) والإنجليزية (englishSubtitle).
 5. حافظ على الاستمرارية: لا تسمح لأي شخصية في requiredKnowledgeFacts بمعرفة حقيقة لم تُكشف لها بعد.
 
-أعد JSON فقط يطابق المفاتيح: title, japaneseTitle, mainPlot, subPlots, themes, world (worldName, era, geography, history, internalRules, factions, locations), characters (id, name, japaneseName, role, narrativeAge, appearance, face, eyeColor, hair, outfit, relativeHeight, gender, voiceTone, personality, backstory, skills, knownFacts, primaryColorHex, secondaryColorHex, hairColorHex, eyeColorHex), episodeOne (title, synopsis, scenes مع shots و dialogues).`;
+أعد JSON فقط يطابق المفاتيح: title, japaneseTitle, mainPlot, subPlots, themes, world (worldName, era, geography, history, internalRules, factions, locations), characters (id, name, japaneseName, role, narrativeAge, speechDialect, appearance, face, eyeColor, hair, outfit, relativeHeight, gender, voiceTone, personality, backstory, skills, knownFacts, evolutionNotes, primaryColorHex, secondaryColorHex, hairColorHex, eyeColorHex), episodeOne (title, synopsis, scenes مع shots و dialogues).`;
 
   const aiResult = await runMultiProviderWithFailover({
     provider: aiProvider,
@@ -135,7 +472,7 @@ export async function generateSeriesFromPremise(
     stage: 'Story & Series Blueprint',
     prompt,
     systemInstruction:
-      'Return strictly valid raw JSON object only. Keep Arabic prose cinematic and clear, and Japanese dialogue authentic to anime.',
+      'Return strictly valid raw JSON object only. Keep Arabic prose cinematic and distinct per character, avoid repetitive dialogue, and keep Japanese dialogue natural to anime.',
     jsonMode: true,
   });
 
@@ -164,6 +501,9 @@ export async function generateSeriesFromPremise(
             ? c.role
             : 'protagonist',
         narrativeAge: String(c.narrativeAge || '19'),
+        speechDialect: String(c.speechDialect || 'فصحى درامية مميزة'),
+        introducedInEpisode: 1,
+        introducedInScene: 1,
         appearance: String(c.appearance || 'قوام رشيق وملامح أنمي حادة'),
         face: String(c.face || 'ملامح حادة وعينان معبرتان'),
         eyeColor: String(c.eyeColor || 'أزرق كهربائي'),
@@ -181,7 +521,7 @@ export async function generateSeriesFromPremise(
         skills: Array.isArray(c.skills) ? c.skills : [],
         knownFacts: Array.isArray(c.knownFacts) ? c.knownFacts : [],
         participatedEvents: ['الحلقة 1'],
-        evolutionNotes: [],
+        evolutionNotes: Array.isArray(c.evolutionNotes) ? c.evolutionNotes : [],
         relationships: [],
         referenceSheet: {
           frontPoseDesc: `وقفة أمامية كاملة بزي ${c.outfit || 'العمل الأساسي'}`,

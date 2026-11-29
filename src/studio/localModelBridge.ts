@@ -2,10 +2,15 @@ import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { AnswerEvaluator } from '../hikaya/answerEvaluator.ts';
 import { KnowledgeSearch } from '../hikaya/knowledgeSearch.ts';
 import { KnowledgeQA } from '../hikaya/qaEngine.ts';
 import { HikayaTokenizer } from '../hikaya/tokenizer.ts';
-import type { LocalModelInferenceResult, LocalModelStatus } from './types.ts';
+import type {
+  LocalModelBenchmarkResult,
+  LocalModelInferenceResult,
+  LocalModelStatus,
+} from './types.ts';
 
 const MODEL_PATH = path.resolve('hikaya_model.pt');
 const TOKENIZER_PATH = path.resolve('data/tokenizer.json');
@@ -104,6 +109,16 @@ export function getLocalModelStatus(): LocalModelStatus {
   };
 }
 
+export function normalizeArabicText(text: string): string {
+  return String(text || '')
+    .replace(/[\u064B-\u065F\u0670]/g, '')
+    .replace(/[أإآ]/g, 'ا')
+    .replace(/ى/g, 'ي')
+    .replace(/ة/g, 'ه')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 export function runLocalModelInference(prompt: string): LocalModelInferenceResult {
   const cleanPrompt = String(prompt || '').trim();
   if (!cleanPrompt) {
@@ -114,12 +129,16 @@ export function runLocalModelInference(prompt: string): LocalModelInferenceResul
   if (fs.existsSync(TOKENIZER_PATH)) {
     tokenizer.load(TOKENIZER_PATH);
   }
+  const normalizedPrompt = normalizeArabicText(cleanPrompt);
   const tokens = tokenizer.splitText(cleanPrompt);
   const tokenIds = tokenizer.encode(cleanPrompt);
 
   const search = new KnowledgeSearch(KNOWLEDGE_PATH);
   const qa = new KnowledgeQA(search, null);
-  const qaAnswer = qa.answer(cleanPrompt, 4);
+  let qaAnswer = qa.answer(cleanPrompt, 4);
+  if (qaAnswer.results.length === 0 && normalizedPrompt !== cleanPrompt) {
+    qaAnswer = qa.answer(normalizedPrompt, 4);
+  }
   const knowledgeHits = qaAnswer.results.map((r) => ({
     id: r.id,
     fact: r.fact,
@@ -226,5 +245,135 @@ export function prepareTrainingPlan(options?: { approved?: boolean; epochs?: num
       'البيئة جاهزة وPyTorch متاح. حفاظاً على أوزان hikaya_model.pt الأصلية ووقت استجابة الخادم، نفّذ سطر التدريب الموضح يدوياً أو على عقدة تدريب مخصصة.',
     commandPreview,
     status,
+  };
+}
+
+export function evaluateLocalModelQuality(): LocalModelBenchmarkResult {
+  const status = getLocalModelStatus();
+  const search = new KnowledgeSearch(KNOWLEDGE_PATH);
+  const qa = new KnowledgeQA(search, null);
+  const evaluator = new AnswerEvaluator();
+  const tokenizer = new HikayaTokenizer();
+  if (fs.existsSync(TOKENIZER_PATH)) {
+    tokenizer.load(TOKENIZER_PATH);
+  }
+
+  const benchmarkQuestions = [
+    'أين تقع اليمن؟',
+    'ما هي عاصمة اليمن أو أهم ممالكها القديمة مثل سبأ؟',
+    'تاريخ سد مأرب وحضارة سبأ',
+    'جغرافيا جنوب غرب شبه الجزيرة العربية',
+  ];
+
+  const caseResults = benchmarkQuestions.map((question) => {
+    const ans = qa.answer(question, 3);
+    const evalRes = evaluator.evaluate(ans);
+    const matchedFactId = ans.results[0]?.id ?? null;
+    const passed = ans.success && ans.results.length > 0 && evalRes.score >= 0.4;
+    return {
+      question,
+      matchedFactId,
+      evaluationScore: Number(evalRes.score.toFixed(3)),
+      passed,
+    };
+  });
+
+  const passedCases = caseResults.filter((c) => c.passed).length;
+  const avgEvaluationScore = Number(
+    (
+      caseResults.reduce((acc, c) => acc + c.evaluationScore, 0) /
+      Math.max(1, caseResults.length)
+    ).toFixed(3),
+  );
+
+  let knownTokens = 0;
+  let totalTokens = 0;
+  if (fs.existsSync(TRAINING_PATH)) {
+    const lines = fs
+      .readFileSync(TRAINING_PATH, 'utf-8')
+      .split(/\r?\n/)
+      .slice(0, 40);
+    for (const line of lines) {
+      const ids = tokenizer.encode(line);
+      totalTokens += ids.length;
+      knownTokens += ids.filter((id) => id > 1).length;
+    }
+  }
+  const vocabCoveragePct =
+    totalTokens > 0 ? Number(((knownTokens / totalTokens) * 100).toFixed(1)) : 0;
+
+  return {
+    testedAt: new Date().toISOString(),
+    totalCases: caseResults.length,
+    passedCases,
+    avgEvaluationScore,
+    vocabCoveragePct,
+    inferenceMode: status.inferenceMode,
+    caseResults,
+    honestCapabilitySummary:
+      'نموذج حكاية المحلي (128 بُعداً + قاعدة المعرفة + المُقطِّع العربي) مناسب للتحقق المعرفي والاسترجاع العربي السريع وهيكلة مسودة أولية مجانية، لكنه لا يضاهي نماذج Gemini أو OpenAI الكبيرة في التوليد الإبداعي المفتوح.',
+  };
+}
+
+export function generateLocalGroundedDraft(
+  premise: string,
+  genre: string,
+  titleHint?: string,
+): {
+  title: string;
+  factsUsed: string[];
+  summaryText: string;
+  scenes: {
+    sceneNumber: number;
+    title: string;
+    locationName: string;
+    timeOfDay: 'dawn' | 'day' | 'dusk' | 'night';
+    summary: string;
+    arabicLine: string;
+    japaneseLine: string;
+    romajiLine: string;
+  }[];
+} {
+  const inf = runLocalModelInference(premise);
+  const factsUsed = inf.knowledgeHits.map((h) => h.fact);
+  const cleanTitle = titleHint?.trim() || `حكاية محلية: ${premise.trim().slice(0, 36)}`;
+  const primaryFact = factsUsed[0] || 'معطيات محلية موثقة من أرشيف المشروع.';
+
+  return {
+    title: cleanTitle,
+    factsUsed,
+    summaryText: `مسودة مهيكلة بواسطة محرك حكاية المحلي (${genre}) استناداً إلى: ${primaryFact}`,
+    scenes: [
+      {
+        sceneNumber: 1,
+        title: 'اكتشاف الخيط التاريخي',
+        locationName: 'الأرشيف المحلي القديم',
+        timeOfDay: 'dusk',
+        summary: `تقديم الصراع الأساسي حول "${premise.trim()}" وربطه بالمعرفة: ${primaryFact}`,
+        arabicLine: `تذكّر أن الحقيقة تبدأ من الدليل: ${primaryFact}`,
+        japaneseLine: '真実は常に確かな記録から始まる。',
+        romajiLine: 'Shinjitsu wa tsuneni tashika na kiroku kara hajimaru.',
+      },
+      {
+        sceneNumber: 2,
+        title: 'تصاعد الشك والتحقق',
+        locationName: 'ساحة المواجهة',
+        timeOfDay: 'night',
+        summary: `تصاعد الغموض ومراجعة الحقائق بين الشخصيات حول ${premise.trim().slice(0, 60)}.`,
+        arabicLine: 'لن نسمح بتمرير أي رواية غير موثقة قبل فحص مصدرها!',
+        japaneseLine: '根拠のない物語は決して通さない！',
+        romajiLine: 'Konkyo no nai monogatari wa kesshite toosanai!',
+      },
+      {
+        sceneNumber: 3,
+        title: 'نقطة التحول والقرار',
+        locationName: 'بوابة الأفق',
+        timeOfDay: 'dawn',
+        summary: 'انكشاف الدافع الدرامي وتحديد وجهة الحلقة التالية.',
+        arabicLine: 'مع شروق الفجر، أصبحت خريطة الطريق واضحة أمامنا.',
+        japaneseLine: '夜明けとともに、進むべき道が見えてきた。',
+        romajiLine: 'Yoake to tomo ni, susumu beki michi ga miete kita.',
+      },
+    ],
   };
 }

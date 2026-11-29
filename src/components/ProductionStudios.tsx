@@ -24,17 +24,20 @@ import { CharacterSheetSVG } from './CharacterSheetSVG.tsx';
 interface ProductionProps {
   project: AnimeProject;
   activeEpisode: Episode;
+  adminToken?: string | null;
   onSaveProject: (updated: AnimeProject) => Promise<void>;
 }
 
 export const ScreenplayStudioView: React.FC<ProductionProps> = ({
   project,
   activeEpisode,
+  adminToken,
   onSaveProject,
 }) => {
   const [selectedSceneIdx, setSelectedSceneIdx] = useState(0);
   const [reviewReport, setReviewReport] = useState<ScriptReviewReport | null>(null);
   const [reviewBusy, setReviewBusy] = useState(false);
+  const [reviewError, setReviewError] = useState<string | null>(null);
   const scene = activeEpisode.scenes[selectedSceneIdx] ?? activeEpisode.scenes[0];
 
   const updateEpisode = (nextEp: Episode) => {
@@ -44,19 +47,25 @@ export const ScreenplayStudioView: React.FC<ProductionProps> = ({
 
   const runScriptReview = async (includeAiCritique: boolean) => {
     setReviewBusy(true);
+    setReviewError(null);
     try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (adminToken) headers.Authorization = `Bearer ${adminToken}`;
       const res = await fetch(
         `/api/studio/projects/${project.id}/episodes/${activeEpisode.id}/script-review`,
         {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers,
           body: JSON.stringify({ includeAiCritique }),
         },
       );
-      if (res.ok) {
-        const data = await res.json();
-        setReviewReport(data.review ?? null);
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'تعذر تشغيل مراجعة السيناريو.');
       }
+      setReviewReport(data.review ?? null);
+    } catch (err: any) {
+      setReviewError(err?.message || 'فشل فحص السيناريو.');
     } finally {
       setReviewBusy(false);
     }
@@ -122,6 +131,12 @@ export const ScreenplayStudioView: React.FC<ProductionProps> = ({
           )}
         </div>
       </div>
+
+      {reviewError && (
+        <div className="rounded-md border border-rose-500/40 bg-rose-500/10 px-4 py-2.5 text-xs text-rose-200">
+          {reviewError}
+        </div>
+      )}
 
       {reviewReport && (
         <div className="rounded-lg border border-emerald-500/30 bg-[#0B101B] p-4 space-y-2 text-xs">

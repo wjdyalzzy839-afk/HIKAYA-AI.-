@@ -617,7 +617,7 @@ export interface ArtDirectorReview {
 
 export interface ScriptReviewFinding {
   severity: 'info' | 'warning' | 'critical';
-  category: 'continuity' | 'pacing' | 'dialogue' | 'character_arc' | 'subtitles';
+  category: 'continuity' | 'pacing' | 'dialogue' | 'character_arc' | 'subtitles' | 'plot_hole' | 'weak_scene';
   sceneId?: string;
   message: string;
   recommendation: string;
@@ -663,6 +663,22 @@ export interface LocalModelInferenceResult {
   outputText: string;
   knowledgeHits: { id: string; fact: string; status: string; score: number }[];
   warning?: string;
+}
+
+export interface LocalModelBenchmarkResult {
+  testedAt: string;
+  totalCases: number;
+  passedCases: number;
+  avgEvaluationScore: number;
+  vocabCoveragePct: number;
+  inferenceMode: 'pytorch_runtime' | 'local_retrieval_and_tokenizer_fallback';
+  caseResults: {
+    question: string;
+    matchedFactId: string | null;
+    evaluationScore: number;
+    passed: boolean;
+  }[];
+  honestCapabilitySummary: string;
 }
 
 export interface SecurityAuditEvent {

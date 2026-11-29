@@ -29,6 +29,7 @@ import {
 } from './src/studio/imageEngine.ts';
 import { generateVisemeAnalysis, generateVisemeTimeline } from './src/studio/lipSyncEngine.ts';
 import {
+  evaluateLocalModelQuality,
   getLocalModelStatus,
   prepareTrainingPlan,
   runLocalModelInference,
@@ -48,6 +49,7 @@ import {
   createRequireAuthIfConfiguredMiddleware,
   extractBearerToken,
   resolveCallerContext,
+  sanitizeWorkspaceId,
   SecurityAuditLogger,
   StudioAdminAuthManager,
   validateUploadedBackupPayload,
@@ -55,7 +57,9 @@ import {
 } from './src/studio/securityMiddleware.ts';
 import {
   generateEpisodeWithGemini,
+  generateEpisodeWithLocalModel,
   generateSeriesFromPremise,
+  generateSeriesWithLocalModel,
   repairSceneWithGemini,
 } from './src/studio/storyEngine.ts';
 import type { AnimeProject, ManagedProviderId } from './src/studio/types.ts';
@@ -221,6 +225,29 @@ async function startServer(): Promise<void> {
     }
   });
 
+  app.post('/api/auth/member', authLimiter, (req, res) => {
+    const rawWorkspace =
+      typeof req.body?.workspaceId === 'string' && req.body.workspaceId.trim().length >= 3
+        ? req.body.workspaceId
+        : `member-${crypto.randomUUID().slice(0, 8)}`;
+    const workspaceId = sanitizeWorkspaceId(rawWorkspace);
+    const token = adminAuth.issueToken('member', workspaceId);
+    securityLogger.record({
+      action: 'member_session_started',
+      outcome: 'allowed',
+      actor: `workspace:${workspaceId}`,
+      workspaceId,
+      details: `فتح جلسة مستخدم محدودة الصلاحية لمساحة العمل ${workspaceId}.`,
+    });
+    res.status(201).json({
+      token,
+      authenticated: true,
+      authMode: adminAuth.getAuthMode(),
+      workspaceId,
+      role: 'member',
+    });
+  });
+
   app.post('/api/auth/logout', (req, res) => {
     const token = extractBearerToken(req);
     if (token) adminAuth.revokeToken(token);
@@ -243,17 +270,27 @@ async function startServer(): Promise<void> {
     res.json(caps);
   });
 
-  app.get('/api/usage/summary', (req, res) => {
+  app.get('/api/usage/summary', requireAuthIfConfigured, (req, res) => {
     const caller = resolveCallerContext(req, adminAuth);
     const summary = providerVault.getUsageSummary();
     const visibleProjects = projectStore.listProjects(caller.workspaceId, caller.isAdmin);
+    const visibleIds = new Set(visibleProjects.map((p) => p.id));
+    const scopedByProject = caller.isAdmin
+      ? summary.byProject
+      : Object.fromEntries(
+          Object.entries(summary.byProject).filter(([pid]) => visibleIds.has(pid)),
+        );
     const projectBudgets = Object.fromEntries(
       visibleProjects.map((p) => [
         p.id,
         providerVault.checkProjectBudget(p.id, p.budgetConfig),
       ]),
     );
-    res.json({ ...summary, projectBudgets });
+    res.json({
+      ...summary,
+      byProject: scopedByProject,
+      projectBudgets,
+    });
   });
 
   // Health, Environment Status & Audit (never exposes secret values)
@@ -289,7 +326,7 @@ async function startServer(): Promise<void> {
     'chat',
   ]);
 
-  app.post('/api/ai/run', aiExecutionLimiter, async (req, res) => {
+  app.post('/api/ai/run', aiExecutionLimiter, requireAuthIfConfigured, async (req, res) => {
     const {
       provider,
       task,
@@ -307,13 +344,43 @@ async function startServer(): Promise<void> {
       return;
     }
 
+    let proj: AnimeProject | undefined;
+    if (typeof projectId === 'string' && projectId.trim()) {
+      const owned = getOwnedProjectOrRespond(req, res, projectId.trim());
+      if (!owned) return;
+      proj = owned;
+    }
+
+    if (provider === 'local' || provider === 'hikaya-local') {
+      const start = Date.now();
+      const infer = runLocalModelInference(prompt.trim());
+      const answerNote =
+        infer.knowledgeHits.length > 0
+          ? `\n\n[معارف محلية مطابقة: ${infer.knowledgeHits.length} · حالة الأوزان: ${infer.mode}]`
+          : `\n\n[وضع التشغيل: ${infer.mode} · تحذير: ${infer.warning || 'نموذج محلي محدود'}]`;
+      res.json({
+        provider: 'hikaya-local',
+        failoverUsed: false,
+        usedProvider: 'hikaya-local',
+        results: [
+          {
+            provider: 'hikaya-local',
+            ok: true,
+            model: infer.mode === 'pytorch_runtime' ? 'hikaya_model.pt (PyTorch)' : 'HIKAYA-Local-v1 (Knowledge + Tokenizer)',
+            text: `${infer.outputText}${answerNote}`,
+            latencyMs: Math.max(1, Date.now() - start),
+          },
+        ],
+      });
+      return;
+    }
+
     const validTask: AITaskType = allowedTasks.has(task) ? task : 'chat';
     const validProvider: AIProviderChoice =
       provider === 'openai' || provider === 'gemini' || provider === 'both'
         ? provider
         : 'auto';
 
-    const proj = typeof projectId === 'string' ? projectStore.getProject(projectId) : undefined;
     const result = await runMultiProviderWithFailover({
       provider: validProvider,
       task: validTask,
@@ -333,7 +400,7 @@ async function startServer(): Promise<void> {
     res.status(statusCode).json(result);
   });
 
-  app.post('/api/ai/openai', aiExecutionLimiter, async (req, res) => {
+  app.post('/api/ai/openai', aiExecutionLimiter, requireAuthIfConfigured, async (req, res) => {
     const { task, prompt, data, systemInstruction } = req.body ?? {};
     if (typeof prompt !== 'string' || !prompt.trim()) {
       res.status(400).json({ error: 'يرجى إدخال النص المطلوب إرساله إلى OpenAI.' });
@@ -351,7 +418,7 @@ async function startServer(): Promise<void> {
     res.status(first?.ok ? 200 : first?.statusCode ?? 503).json(first);
   });
 
-  app.post('/api/ai/gemini', aiExecutionLimiter, async (req, res) => {
+  app.post('/api/ai/gemini', aiExecutionLimiter, requireAuthIfConfigured, async (req, res) => {
     const { task, prompt, data, systemInstruction } = req.body ?? {};
     if (typeof prompt !== 'string' || !prompt.trim()) {
       res.status(400).json({ error: 'يرجى إدخال النص المطلوب إرساله إلى Gemini.' });
@@ -369,7 +436,7 @@ async function startServer(): Promise<void> {
     res.status(first?.ok ? 200 : first?.statusCode ?? 503).json(first);
   });
 
-  app.post('/api/ai/test', aiExecutionLimiter, async (req, res) => {
+  app.post('/api/ai/test', aiExecutionLimiter, requireProviderAdmin, async (req, res) => {
     const rawTarget = req.body?.target;
     const target =
       rawTarget === 'openai' || rawTarget === 'gemini' || rawTarget === 'both'
@@ -383,13 +450,16 @@ async function startServer(): Promise<void> {
   const validManagedId = (id: string): id is ManagedProviderId =>
     id === 'gemini' || id === 'openai';
 
-  app.get('/api/providers/management', (_req, res) => {
+  app.get('/api/providers/management', (req, res) => {
+    const caller = resolveCallerContext(req, adminAuth);
+    const hideSensitiveLogs = adminAuth.isAdminConfigured() && !caller.isAdmin;
     res.json({
       providers: providerVault.listProviderSummaries(),
       priority: providerVault.getPrioritySettings(),
-      auditLogs: providerVault.listAuditLogs(),
-      pausedTasks: providerVault.listPausedTasks(),
-      pipelineRuns: providerVault.listPipelineRuns(),
+      auditLogs: hideSensitiveLogs ? [] : providerVault.listAuditLogs(),
+      pausedTasks: hideSensitiveLogs ? [] : providerVault.listPausedTasks(),
+      pipelineRuns: hideSensitiveLogs ? [] : providerVault.listPipelineRuns(),
+      logsRestricted: hideSensitiveLogs,
     });
   });
 
@@ -738,6 +808,36 @@ async function startServer(): Promise<void> {
     const caller = resolveCallerContext(req, adminAuth);
     const { mode, premise, genre, title, japaneseTitle, aiProvider } = req.body ?? {};
 
+    if (mode === 'hikaya-local') {
+      if (!premise || !String(premise).trim()) {
+        res.status(400).json({ error: 'يرجى كتابة الفكرة الأساسية للأنمي.' });
+        return;
+      }
+      const project = generateSeriesWithLocalModel(
+        String(premise).trim(),
+        String(genre || 'خيال تاريخي ومغامرة'),
+        title ? String(title).trim() : undefined,
+      );
+      if (japaneseTitle && String(japaneseTitle).trim()) {
+        project.japaneseTitle = String(japaneseTitle).trim();
+      }
+      project.ownerWorkspaceId = caller.workspaceId;
+      const firstEp = project.episodes[0];
+      if (firstEp) {
+        firstEp.qcReport = qcEngine.evaluateEpisode(project, firstEp);
+      }
+      projectStore.saveProject(project);
+      const job = projectStore.createJob(
+        project.id,
+        'Story Intelligence (HIKAYA-LOCAL)',
+        'local',
+        `توليد مسودة أولية محلية مستندة إلى المعارف لـ "${project.title}"`,
+        'completed',
+      );
+      res.status(201).json({ project, job });
+      return;
+    }
+
     if (mode === 'auto' || mode === 'gemini' || mode === 'openai' || mode === 'ai') {
       if (!premise || !String(premise).trim()) {
         res.status(400).json({ error: 'يرجى كتابة الفكرة الأساسية للأنمي.' });
@@ -982,15 +1082,32 @@ async function startServer(): Promise<void> {
       return;
     }
 
+    const nextNumber =
+      project.episodes.reduce((max, ep) => Math.max(max, ep.episodeNumber), 0) + 1;
+
+    if (req.body?.aiProvider === 'hikaya-local' || req.body?.aiProvider === 'local') {
+      const episode = generateEpisodeWithLocalModel(project, nextNumber, episodePrompt);
+      continuityEngine.syncContinuityFromEpisode(project, episode);
+      episode.qcReport = qcEngine.evaluateEpisode(project, episode);
+      project.episodes.push(episode);
+      projectStore.saveProject(project);
+      const job = projectStore.createJob(
+        project.id,
+        `Episode ${nextNumber} Screenplay (HIKAYA-LOCAL)`,
+        'local',
+        `توليد سيناريو محلي للحلقة ${nextNumber}`,
+        'completed',
+      );
+      res.status(201).json({ episode, project, job });
+      return;
+    }
+
     const aiProvider: 'auto' | 'gemini' | 'openai' =
       req.body?.aiProvider === 'openai'
         ? 'openai'
         : req.body?.aiProvider === 'gemini'
           ? 'gemini'
           : 'auto';
-
-    const nextNumber =
-      project.episodes.reduce((max, ep) => Math.max(max, ep.episodeNumber), 0) + 1;
 
     const job = projectStore.createJob(
       project.id,
@@ -1108,7 +1225,7 @@ async function startServer(): Promise<void> {
   });
 
   // Non-destructive AI Art Director & AI Script Reviewer
-  app.post('/api/studio/projects/:id/art-director/review', aiExecutionLimiter, async (req, res) => {
+  app.post('/api/studio/projects/:id/art-director/review', aiExecutionLimiter, requireAuthIfConfigured, async (req, res) => {
     const project = getOwnedProjectOrRespond(req, res, String(req.params.id));
     if (!project) return;
     const review = await reviewProjectArtDirection(project, {
@@ -1118,7 +1235,7 @@ async function startServer(): Promise<void> {
     res.json({ review });
   });
 
-  app.post('/api/studio/projects/:id/episodes/:epId/script-review', aiExecutionLimiter, async (req, res) => {
+  app.post('/api/studio/projects/:id/episodes/:epId/script-review', aiExecutionLimiter, requireAuthIfConfigured, async (req, res) => {
     const project = getOwnedProjectOrRespond(req, res, String(req.params.id));
     if (!project) return;
     const episode = project.episodes.find((ep) => ep.id === req.params.epId);
@@ -1284,7 +1401,7 @@ async function startServer(): Promise<void> {
     });
   });
 
-  app.get('/api/studio/projects/:id/backup', (req, res) => {
+  app.get('/api/studio/projects/:id/backup', requireAuthIfConfigured, (req, res) => {
     const project = getOwnedProjectOrRespond(req, res, String(req.params.id));
     if (!project) return;
     try {
@@ -1661,7 +1778,7 @@ async function startServer(): Promise<void> {
     res.json(manifest);
   });
 
-  app.get('/api/studio/projects/:id/export/zip', async (req, res) => {
+  app.get('/api/studio/projects/:id/export/zip', requireAuthIfConfigured, async (req, res) => {
     const project = getOwnedProjectOrRespond(req, res, String(req.params.id));
     if (!project) return;
 
@@ -1688,9 +1805,18 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    const zipBuffer = await createProjectBundleZip(project);
+    const headerPass = req.header('x-hikaya-backup-passphrase')?.trim();
+    const shouldEncrypt = req.query.encrypt === '1' || Boolean(headerPass);
+    const encryptPassphrase = shouldEncrypt
+      ? headerPass || getEnvConfig().appSessionSecret
+      : undefined;
+
+    const zipBuffer = await createProjectBundleZip(project, { encryptPassphrase });
     res.setHeader('Content-Type', 'application/zip');
-    res.setHeader('Content-Disposition', `attachment; filename="hikaya_${project.id}.zip"`);
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="hikaya_${project.id}${shouldEncrypt ? '_encrypted' : ''}.zip"`,
+    );
     res.send(zipBuffer);
   });
 
@@ -1703,7 +1829,11 @@ async function startServer(): Promise<void> {
     res.json(getLocalModelStatus());
   });
 
-  app.post('/api/model/infer', aiExecutionLimiter, (req, res) => {
+  app.get('/api/model/benchmark', (_req, res) => {
+    res.json(evaluateLocalModelQuality());
+  });
+
+  app.post('/api/model/infer', aiExecutionLimiter, requireAuthIfConfigured, (req, res) => {
     try {
       const result = runLocalModelInference(String(req.body?.prompt ?? ''));
       res.json(result);

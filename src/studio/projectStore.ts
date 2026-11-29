@@ -543,9 +543,38 @@ export class ProjectStore {
     project.revisions = project.revisions.slice(0, 80);
   }
 
-  saveProject(project: AnimeProject): AnimeProject {
+  private maybeAppendAutoSnapshot(project: AnimeProject): void {
+    if (!Array.isArray(project.snapshots)) project.snapshots = [];
+    const autoSnapshots = project.snapshots.filter((s) => s.id.startsWith('snap-auto-'));
+    const latestAuto = autoSnapshots[0];
+    const fiveMinutesMs = 5 * 60 * 1000;
+    const nowMs = Date.now();
+    if (latestAuto && nowMs - new Date(latestAuto.createdAt).getTime() < fiveMinutesMs) {
+      return;
+    }
+
+    const payloadObj = { ...project, snapshots: undefined };
+    const autoSnap: ProjectVersionSnapshot = {
+      id: `snap-auto-${nowMs}-${Math.floor(Math.random() * 1000)}`,
+      label: `حفظ تلقائي (${new Date(nowMs).toISOString().slice(11, 19)})`,
+      createdAt: new Date(nowMs).toISOString(),
+      summary: `${project.episodes.length} حلقة • ${project.characters.length} شخصية`,
+      projectJsonSnapshot: JSON.stringify(payloadObj),
+    };
+
+    const manualSnaps = project.snapshots.filter((s) => !s.id.startsWith('snap-auto-')).slice(0, 15);
+    const keptAutoSnaps = [autoSnap, ...autoSnapshots].slice(0, 5);
+    project.snapshots = [...manualSnaps, ...keptAutoSnaps].sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
+    );
+  }
+
+  saveProject(project: AnimeProject, options?: { skipAutoSnapshot?: boolean }): AnimeProject {
     project.ownerWorkspaceId = sanitizeWorkspaceId(project.ownerWorkspaceId);
     project.updatedAt = new Date().toISOString();
+    if (!options?.skipAutoSnapshot) {
+      this.maybeAppendAutoSnapshot(project);
+    }
     const index = this.projects.findIndex((p) => p.id === project.id);
     if (index >= 0) {
       this.projects[index] = project;

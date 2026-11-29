@@ -160,19 +160,34 @@ export function decryptAndVerifyBackupEnvelope(
   );
 }
 
-function collectBundleFiles(project: AnimeProject): {
+function collectBundleFiles(
+  project: AnimeProject,
+  options?: { encryptPassphrase?: string },
+): {
   path: string;
   kind: ExportManifestEntry['kind'];
   data: Buffer;
 }[] {
   const backupEnvelope = buildVerifiedBackupEnvelope(project);
-  const files: { path: string; kind: ExportManifestEntry['kind']; data: Buffer }[] = [
-    { path: 'project.json', kind: 'json', data: Buffer.from(JSON.stringify(backupEnvelope.project, null, 2), 'utf-8') },
-    { path: 'project_backup_verified.json', kind: 'json', data: Buffer.from(JSON.stringify(backupEnvelope, null, 2), 'utf-8') },
-    { path: 'world_bible.json', kind: 'json', data: Buffer.from(JSON.stringify(project.world, null, 2), 'utf-8') },
-    { path: 'characters.json', kind: 'json', data: Buffer.from(JSON.stringify(project.characters, null, 2), 'utf-8') },
-    { path: 'continuity.json', kind: 'json', data: Buffer.from(JSON.stringify(project.continuity, null, 2), 'utf-8') },
-  ];
+  const encryptProjectFiles = Boolean(options?.encryptPassphrase?.trim());
+  const files: { path: string; kind: ExportManifestEntry['kind']; data: Buffer }[] = encryptProjectFiles
+    ? [
+        {
+          path: 'encrypted_project_bundle_v2.enc.json',
+          kind: 'json',
+          data: Buffer.from(
+            JSON.stringify(buildEncryptedBackupEnvelope(project, options?.encryptPassphrase), null, 2),
+            'utf-8',
+          ),
+        },
+      ]
+    : [
+        { path: 'project.json', kind: 'json', data: Buffer.from(JSON.stringify(backupEnvelope.project, null, 2), 'utf-8') },
+        { path: 'project_backup_verified.json', kind: 'json', data: Buffer.from(JSON.stringify(backupEnvelope, null, 2), 'utf-8') },
+        { path: 'world_bible.json', kind: 'json', data: Buffer.from(JSON.stringify(project.world, null, 2), 'utf-8') },
+        { path: 'characters.json', kind: 'json', data: Buffer.from(JSON.stringify(project.characters, null, 2), 'utf-8') },
+        { path: 'continuity.json', kind: 'json', data: Buffer.from(JSON.stringify(project.continuity, null, 2), 'utf-8') },
+      ];
 
   for (const ch of project.characters) {
     if (ch.referenceImageUrl) {
@@ -193,11 +208,13 @@ function collectBundleFiles(project: AnimeProject): {
 
   for (const ep of project.episodes) {
     const epDir = `episodes/S${ep.seasonNumber}E${ep.episodeNumber}`;
-    files.push({
-      path: `${epDir}/episode_screenplay.json`,
-      kind: 'json',
-      data: Buffer.from(JSON.stringify(ep, null, 2), 'utf-8'),
-    });
+    if (!encryptProjectFiles) {
+      files.push({
+        path: `${epDir}/episode_screenplay.json`,
+        kind: 'json',
+        data: Buffer.from(JSON.stringify(ep, null, 2), 'utf-8'),
+      });
+    }
     files.push({
       path: `${epDir}/subtitles_ar.srt`,
       kind: 'subtitle',
@@ -313,9 +330,12 @@ export function buildExportManifest(
   };
 }
 
-export async function createProjectBundleZip(project: AnimeProject): Promise<Buffer> {
+export async function createProjectBundleZip(
+  project: AnimeProject,
+  options?: { encryptPassphrase?: string },
+): Promise<Buffer> {
   const zip = new JSZip();
-  const files = collectBundleFiles(project);
+  const files = collectBundleFiles(project, options);
   for (const f of files) {
     zip.file(f.path, f.data);
   }

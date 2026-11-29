@@ -11,6 +11,17 @@ import type {
   ScriptReviewReport,
 } from './types.ts';
 
+function jaccardSimilarity(a: string, b: string): number {
+  const wordsA = new Set(a.toLowerCase().split(/\s+/).filter((w) => w.length > 2));
+  const wordsB = new Set(b.toLowerCase().split(/\s+/).filter((w) => w.length > 2));
+  if (wordsA.size === 0 || wordsB.size === 0) return 0;
+  let intersection = 0;
+  for (const w of wordsA) {
+    if (wordsB.has(w)) intersection += 1;
+  }
+  return intersection / (wordsA.size + wordsB.size - intersection);
+}
+
 export async function reviewEpisodeScript(
   project: AnimeProject,
   episode: Episode,
@@ -109,6 +120,78 @@ export async function reviewEpisodeScript(
         });
       }
     }
+  }
+
+  // Dramatic plot holes & event dependencies check
+  const timelineIds = new Set(project.continuity.timeline.map((t) => t.id));
+  for (const dep of project.continuity.eventDependencies) {
+    if (!timelineIds.has(dep.eventId) || !timelineIds.has(dep.dependsOnEventId)) {
+      issues.push({
+        severity: 'warning',
+        category: 'plot_hole',
+        message: `رابط سببي في التسلسل (${dep.eventId} -> ${dep.dependsOnEventId}) يشير إلى حدث غير موجود (ثغرة درامية محتملة).`,
+        recommendation: 'حدّث جدول الأحداث في Continuity لربط الأسباب بالنتائج بشكل مكتمل.',
+      });
+    }
+  }
+
+  // Weak or repetitive scenes detection + dialogue deduplication
+  const seenArabicLines = new Set<string>();
+  for (let sIdx = 0; sIdx < episode.scenes.length; sIdx += 1) {
+    const sc = episode.scenes[sIdx];
+    if (sc.dialogues.length === 0 || sc.shots.length < 1 || sc.summary.trim().length < 15) {
+      issues.push({
+        severity: 'warning',
+        category: 'weak_scene',
+        sceneId: sc.id,
+        message: `المشهد ${sc.sceneNumber} (${sc.title}) ضعيف البناء درامياً (نقص في الحوارات أو اللقطات أو الوصف).`,
+        recommendation: 'أضف صراعاً واضحاً ولقطتين على الأقل وحواراً يعكس هدف الشخصية.',
+      });
+    }
+    if (sIdx > 0) {
+      const prev = episode.scenes[sIdx - 1];
+      const sim = jaccardSimilarity(prev.summary, sc.summary);
+      if (sim >= 0.45 && prev.locationId === sc.locationId) {
+        issues.push({
+          severity: 'warning',
+          category: 'weak_scene',
+          sceneId: sc.id,
+          message: `المشهد ${sc.sceneNumber} يبدو متكرراً مع المشهد ${prev.sceneNumber} في نفس الموقع (${sc.locationName}) وبمضمون متشابه (${Math.round(sim * 100)}%).`,
+          recommendation: 'ادمجهما أو غيّر الموقع أو أضف تحولاً درامياً واضحاً بينهما.',
+        });
+      }
+    }
+    for (const d of sc.dialogues) {
+      const norm = d.arabicSubtitle.trim();
+      if (norm.length > 8 && seenArabicLines.has(norm)) {
+        issues.push({
+          severity: 'info',
+          category: 'dialogue',
+          sceneId: sc.id,
+          message: `المشهد ${sc.sceneNumber}: تكرار حرفي لسطر حوار ("${norm.slice(0, 40)}...").`,
+          recommendation: 'نوّع الصياغة الحوارية بما يتناسب مع أسلوب كل شخصية.',
+        });
+      } else if (norm) {
+        seenArabicLines.add(norm);
+      }
+    }
+  }
+
+  // Character arc & relationship progression check
+  const hasProtagonistEvolution = project.characters.some(
+    (c) =>
+      c.role === 'protagonist' &&
+      ((c.evolutionNotes?.length ?? 0) > 0 || (c.relationships?.length ?? 0) > 0),
+  );
+  if (hasProtagonistEvolution) {
+    strengths.push('توفر ملاحظات تطور نفسي وعلاقات درامية موثقة للشخصية الرئيسية.');
+  } else if (project.characters.length > 0) {
+    issues.push({
+      severity: 'info',
+      category: 'character_arc',
+      message: 'تفتقر الشخصيات الرئيسية إلى ملاحظات تطور نفسي (evolutionNotes) أو شبكة علاقات واضحة.',
+      recommendation: 'أضف علاقات الشخصيات وملاحظات تحولها الدرامي في استوديو الشخصيات.',
+    });
   }
 
   if (emotionsUsed.size >= 2) {

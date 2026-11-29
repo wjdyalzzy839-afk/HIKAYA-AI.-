@@ -9,12 +9,17 @@ import { CharacterSheetSVG } from './CharacterSheetSVG.tsx';
 
 interface NarrativeProps {
   project: AnimeProject;
+  adminToken?: string | null;
   onSaveProject: (updated: AnimeProject) => Promise<void>;
-  onGenerateEpisode: (prompt: string, aiProvider?: 'auto' | 'gemini' | 'openai') => Promise<void>;
+  onGenerateEpisode: (
+    prompt: string,
+    aiProvider?: 'auto' | 'gemini' | 'openai' | 'hikaya-local',
+  ) => Promise<void>;
 }
 
 export const StoryStudioView: React.FC<NarrativeProps> = ({
   project,
+  adminToken,
   onSaveProject,
   onGenerateEpisode,
 }) => {
@@ -22,7 +27,9 @@ export const StoryStudioView: React.FC<NarrativeProps> = ({
   const [premise, setPremise] = useState(project.premise);
   const [subPlotsText, setSubPlotsText] = useState(project.subPlots.join('\n'));
   const [episodePrompt, setEpisodePrompt] = useState('');
-  const [episodeProvider, setEpisodeProvider] = useState<'auto' | 'gemini' | 'openai'>('auto');
+  const [episodeProvider, setEpisodeProvider] = useState<
+    'auto' | 'gemini' | 'openai' | 'hikaya-local'
+  >('auto');
   const [busy, setBusy] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
@@ -30,7 +37,9 @@ export const StoryStudioView: React.FC<NarrativeProps> = ({
   const [aiTask, setAiTask] = useState<
     'analyze' | 'write' | 'rewrite' | 'summarize' | 'generate' | 'review' | 'code' | 'chat'
   >('analyze');
-  const [aiChoice, setAiChoice] = useState<'auto' | 'gemini' | 'openai' | 'both'>('auto');
+  const [aiChoice, setAiChoice] = useState<'auto' | 'gemini' | 'openai' | 'both' | 'hikaya-local'>(
+    'auto',
+  );
   const [aiInput, setAiInput] = useState('');
   const [aiResults, setAiResults] = useState<any[] | null>(null);
   const [aiFailoverBanner, setAiFailoverBanner] = useState<string | null>(null);
@@ -79,11 +88,13 @@ export const StoryStudioView: React.FC<NarrativeProps> = ({
     if (!firstEp) return;
     setReviewingScript(true);
     try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (adminToken) headers.Authorization = `Bearer ${adminToken}`;
       const res = await fetch(
         `/api/studio/projects/${project.id}/episodes/${firstEp.id}/script-review`,
         {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers,
           body: JSON.stringify({ includeAiCritique }),
         },
       );
@@ -102,13 +113,16 @@ export const StoryStudioView: React.FC<NarrativeProps> = ({
     setAiResults(null);
     setAiFailoverBanner(null);
     try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (adminToken) headers.Authorization = `Bearer ${adminToken}`;
       const res = await fetch('/api/ai/run', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
           provider: aiChoice,
           task: aiTask,
           prompt: aiInput.trim(),
+          projectId: project.id,
           data: {
             projectTitle: project.title,
             premise: project.premise,
@@ -214,12 +228,17 @@ export const StoryStudioView: React.FC<NarrativeProps> = ({
               </label>
               <select
                 value={episodeProvider}
-                onChange={(e) => setEpisodeProvider(e.target.value as 'auto' | 'gemini' | 'openai')}
+                onChange={(e) =>
+                  setEpisodeProvider(
+                    e.target.value as 'auto' | 'gemini' | 'openai' | 'hikaya-local',
+                  )
+                }
                 className="rounded border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs text-slate-200"
               >
                 <option value="auto">تلقائي مع Failover (Auto)</option>
                 <option value="gemini">Google Gemini</option>
                 <option value="openai">OpenAI ChatGPT</option>
+                <option value="hikaya-local">نموذج حكاية المحلي (HIKAYA Local)</option>
               </select>
             </div>
             <textarea
@@ -343,6 +362,7 @@ export const StoryStudioView: React.FC<NarrativeProps> = ({
               <option value="both">تشغيل الاثنين معاً (Gemini + ChatGPT)</option>
               <option value="gemini">Google Gemini فقط</option>
               <option value="openai">OpenAI ChatGPT فقط</option>
+              <option value="hikaya-local">نموذج حكاية المحلي (HIKAYA Local)</option>
             </select>
           </div>
         </div>

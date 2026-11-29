@@ -35,8 +35,10 @@ export const ExportCenterView: React.FC<{
 }> = ({ project, activeEpisode, adminToken }) => {
   const [manifest, setManifest] = useState<ExportManifestReport | null>(null);
   const [encPassphrase, setEncPassphrase] = useState('');
+  const [encryptZipBundle, setEncryptZipBundle] = useState(false);
   const [exportMsg, setExportMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [busyEnc, setBusyEnc] = useState(false);
+  const [busyZip, setBusyZip] = useState(false);
 
   const loadManifest = useCallback(async () => {
     const headers: Record<string, string> = {};
@@ -97,6 +99,67 @@ export const ExportCenterView: React.FC<{
     }
   };
 
+  const downloadProjectZipBundle = async () => {
+    setBusyZip(true);
+    setExportMsg(null);
+    try {
+      const headers: Record<string, string> = {};
+      if (adminToken) headers.Authorization = `Bearer ${adminToken}`;
+      if (encryptZipBundle && encPassphrase.trim()) {
+        headers['x-hikaya-backup-passphrase'] = encPassphrase.trim();
+      }
+      const query = encryptZipBundle ? '?encrypt=1' : '';
+      const res = await fetch(`/api/studio/projects/${project.id}/export/zip${query}`, { headers });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.error || 'تعذر تنزيل حزمة ZIP.');
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `hikaya_${project.id}${encryptZipBundle ? '_encrypted' : ''}.zip`;
+      a.click();
+      URL.revokeObjectURL(url);
+      setExportMsg({
+        type: 'ok',
+        text: encryptZipBundle
+          ? 'تم تنزيل حزمة ZIP مع تشفير ملفات المشروع الحساسة (AES-256-GCM).'
+          : 'تم تنزيل حزمة ZIP الكاملة للمشروع بنجاح.',
+      });
+    } catch (err: any) {
+      setExportMsg({ type: 'err', text: err?.message || 'فشل تنزيل حزمة ZIP.' });
+    } finally {
+      setBusyZip(false);
+    }
+  };
+
+  const downloadSrt = async (lang: 'ar' | 'en' | 'ja') => {
+    setExportMsg(null);
+    try {
+      const headers: Record<string, string> = {};
+      if (adminToken) headers.Authorization = `Bearer ${adminToken}`;
+      const res = await fetch(
+        `/api/studio/projects/${project.id}/episodes/${activeEpisode.id}/srt/${lang}`,
+        { headers },
+      );
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.error || 'تعذر تنزيل ملف الترجمة SRT.');
+      }
+      const text = await res.text();
+      const blob = new Blob([text], { type: 'application/x-subrip;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${project.id}_ep${activeEpisode.episodeNumber}.${lang}.srt`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err: any) {
+      setExportMsg({ type: 'err', text: err?.message || 'فشل تنزيل ملف SRT.' });
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div className="border-b border-slate-800/80 pb-4">
@@ -144,6 +207,14 @@ export const ExportCenterView: React.FC<{
           <p className="text-xs text-slate-300 leading-relaxed">
             يجمع ملف ZIP الحقيقي جميع بيانات المشروع والشخصيات والعالم والسيناريو وترجمات SRT الثلاث وملفات WAV المولدة وتقارير QC.
           </p>
+          <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={encryptZipBundle}
+              onChange={(e) => setEncryptZipBundle(e.target.checked)}
+            />
+            <span>تشفير ملفات المشروع الحساسة داخل حزمة ZIP (AES-256-GCM)</span>
+          </label>
           {manifest?.qcBlocked ? (
             <button
               type="button"
@@ -154,14 +225,21 @@ export const ExportCenterView: React.FC<{
               <span>التنزيل محجوب (أصلح أخطاء QC أولاً)</span>
             </button>
           ) : (
-            <a
-              href={`/api/studio/projects/${project.id}/export/zip`}
-              download={`hikaya_${project.id}.zip`}
-              className="inline-flex items-center gap-2 rounded-md bg-amber-500 px-4 py-2.5 text-sm font-semibold text-slate-950 hover:bg-amber-400 whitespace-nowrap shrink-0"
+            <button
+              type="button"
+              disabled={busyZip}
+              onClick={() => void downloadProjectZipBundle()}
+              className="inline-flex items-center gap-2 rounded-md bg-amber-500 px-4 py-2.5 text-sm font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-50 whitespace-nowrap shrink-0"
             >
               <Download className="w-4 h-4" />
-              <span>تنزيل حزمة ZIP الكاملة</span>
-            </a>
+              <span>
+                {busyZip
+                  ? 'جاري تجهيز الحزمة...'
+                  : encryptZipBundle
+                    ? 'تنزيل حزمة ZIP المشفرة'
+                    : 'تنزيل حزمة ZIP الكاملة'}
+              </span>
+            </button>
           )}
 
           <div className="pt-3 border-t border-slate-800/80 space-y-2 text-xs">
@@ -195,27 +273,30 @@ export const ExportCenterView: React.FC<{
             <span>ترجمات الحلقة {activeEpisode.episodeNumber} (SRT) وملف JSON</span>
           </div>
           <div className="flex flex-wrap gap-2">
-            <a
-              href={`/api/studio/projects/${project.id}/episodes/${activeEpisode.id}/srt/ar`}
+            <button
+              type="button"
+              onClick={() => void downloadSrt('ar')}
               className="inline-flex items-center gap-1.5 rounded-md border border-sky-500/40 bg-sky-500/10 px-3 py-2 text-xs font-medium text-sky-300 hover:bg-sky-500/20 whitespace-nowrap shrink-0"
             >
               <Download className="w-3.5 h-3.5" />
               <span>ترجمة عربية (.srt)</span>
-            </a>
-            <a
-              href={`/api/studio/projects/${project.id}/episodes/${activeEpisode.id}/srt/en`}
+            </button>
+            <button
+              type="button"
+              onClick={() => void downloadSrt('en')}
               className="inline-flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-900 px-3 py-2 text-xs font-medium text-slate-200 hover:border-slate-500 whitespace-nowrap shrink-0"
             >
               <Download className="w-3.5 h-3.5" />
               <span>English (.srt)</span>
-            </a>
-            <a
-              href={`/api/studio/projects/${project.id}/episodes/${activeEpisode.id}/srt/ja`}
+            </button>
+            <button
+              type="button"
+              onClick={() => void downloadSrt('ja')}
               className="inline-flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-900 px-3 py-2 text-xs font-medium text-slate-200 hover:border-slate-500 whitespace-nowrap shrink-0"
             >
               <Download className="w-3.5 h-3.5" />
               <span>日本語 (.srt)</span>
-            </a>
+            </button>
             <button
               type="button"
               onClick={downloadProjectJson}
@@ -442,10 +523,15 @@ export const ProjectLibraryAndCoreView: React.FC<LibraryCoreProps> = ({
     if (!modelPrompt.trim()) return;
     const res = await fetch('/api/model/infer', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders(true),
       body: JSON.stringify({ prompt: modelPrompt }),
     });
-    if (res.ok) setModelInfer(await res.json());
+    const data = await res.json();
+    if (res.ok) {
+      setModelInfer(data);
+    } else {
+      setQaResult({ error: data.error || 'تعذر تشغيل الاستدلال المحلي.' });
+    }
   };
 
   return (
@@ -776,6 +862,7 @@ export const SettingsAndAuditView: React.FC<{
   audit: Phase1AuditReport | null;
   providers: AIProviderInfo[];
   jobs: ProductionJob[];
+  adminToken?: string | null;
   envStatus: {
     port: number;
     host: string;
@@ -789,7 +876,7 @@ export const SettingsAndAuditView: React.FC<{
     openaiBaseUrl: string;
     defaultProvider: string;
   } | null;
-}> = ({ audit, providers, jobs, envStatus }) => {
+}> = ({ audit, providers, jobs, adminToken, envStatus }) => {
   const [testingTarget, setTestingTarget] = useState<'openai' | 'gemini' | 'both' | null>(null);
   const [testResults, setTestResults] = useState<any[] | null>(null);
 
@@ -797,12 +884,26 @@ export const SettingsAndAuditView: React.FC<{
     setTestingTarget(target);
     setTestResults(null);
     try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (adminToken) headers.Authorization = `Bearer ${adminToken}`;
       const res = await fetch('/api/ai/test', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({ target }),
       });
       const data = await res.json();
+      if (!res.ok) {
+        setTestResults([
+          {
+            provider: target,
+            model: '-',
+            ok: false,
+            statusCode: res.status,
+            error: data.error || 'يلزم توثيق جلسة المسؤول لإجراء اختبار الاتصال.',
+          },
+        ]);
+        return;
+      }
       setTestResults(data.results ?? []);
     } finally {
       setTestingTarget(null);

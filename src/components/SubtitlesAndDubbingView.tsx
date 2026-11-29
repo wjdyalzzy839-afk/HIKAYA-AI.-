@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   CheckCircle2,
   Download,
@@ -31,10 +31,21 @@ export const SubtitlesAndDubbingView: React.FC<SubtitlesAndDubbingViewProps> = (
   const [dubbingLineId, setDubbingLineId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [banner, setBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const autoSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
+    };
+  }, []);
 
   const rtlEnabled = activeEpisode.rtlSubtitles !== false;
 
   const updateEpisode = async (nextEpisode: Episode, notice?: string) => {
+    if (autoSaveTimerRef.current) {
+      clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
     setSaving(true);
     try {
       const nextEpisodes = project.episodes.map((ep) =>
@@ -42,6 +53,8 @@ export const SubtitlesAndDubbingView: React.FC<SubtitlesAndDubbingViewProps> = (
       );
       await onSaveProject({ ...project, episodes: nextEpisodes });
       if (notice) setBanner({ type: 'ok', text: notice });
+    } catch (err: any) {
+      setBanner({ type: 'err', text: err?.message || 'تعذر حفظ تعديلات الترجمة.' });
     } finally {
       setSaving(false);
     }
@@ -61,15 +74,32 @@ export const SubtitlesAndDubbingView: React.FC<SubtitlesAndDubbingViewProps> = (
           },
     );
     const nextEpisode: Episode = { ...activeEpisode, scenes: nextScenes };
-    onRefreshProject({
+    const updatedProject: AnimeProject = {
       ...project,
       episodes: project.episodes.map((ep) => (ep.id === nextEpisode.id ? nextEpisode : ep)),
-    });
+    };
+    onRefreshProject(updatedProject);
+
+    if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
+    autoSaveTimerRef.current = setTimeout(() => {
+      void onSaveProject(updatedProject)
+        .then(() => setBanner({ type: 'ok', text: 'تم الحفظ التلقائي لتعديلات الترجمة والتوقيت.' }))
+        .catch((err: any) =>
+          setBanner({ type: 'err', text: err?.message || 'فشل الحفظ التلقائي للترجمة.' }),
+        );
+    }, 1000);
   };
 
   const handleSaveAllEdits = async () => {
     setBanner(null);
     await updateEpisode(activeEpisode, 'تم حفظ تعديلات الترجمة والتوقيت للحلقة بنجاح.');
+  };
+
+  const getAuthHeaders = (json = false): Record<string, string> => {
+    const headers: Record<string, string> = {};
+    if (json) headers['Content-Type'] = 'application/json';
+    if (adminToken) headers.Authorization = `Bearer ${adminToken}`;
+    return headers;
   };
 
   const handleLoadSrtPreview = async (lang: 'ar' | 'en' | 'ja') => {
@@ -78,12 +108,37 @@ export const SubtitlesAndDubbingView: React.FC<SubtitlesAndDubbingViewProps> = (
     try {
       const res = await fetch(
         `/api/studio/projects/${project.id}/episodes/${activeEpisode.id}/srt/${lang}?rtl=${rtlEnabled}`,
+        { headers: getAuthHeaders(false) },
       );
       const text = await res.text();
       if (!res.ok) throw new Error('تعذر جلب معاينة ملف SRT.');
       setSrtPreview(text);
     } catch (err: any) {
       setBanner({ type: 'err', text: err?.message || 'فشل تحميل معاينة SRT.' });
+    }
+  };
+
+  const handleDownloadSrt = async (lang: 'ar' | 'en' | 'ja') => {
+    setBanner(null);
+    try {
+      const res = await fetch(
+        `/api/studio/projects/${project.id}/episodes/${activeEpisode.id}/srt/${lang}?rtl=${rtlEnabled}`,
+        { headers: getAuthHeaders(false) },
+      );
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.error || 'تعذر تنزيل ملف SRT.');
+      }
+      const text = await res.text();
+      const blob = new Blob([text], { type: 'application/x-subrip;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${project.id}_ep${activeEpisode.episodeNumber}.${lang}.srt`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err: any) {
+      setBanner({ type: 'err', text: err?.message || 'فشل تنزيل ملف SRT.' });
     }
   };
 
@@ -240,13 +295,14 @@ export const SubtitlesAndDubbingView: React.FC<SubtitlesAndDubbingViewProps> = (
           <div className="flex flex-wrap items-center gap-2 text-xs">
             {(['ar', 'en', 'ja'] as const).map((lang) => (
               <React.Fragment key={lang}>
-                <a
-                  href={`/api/studio/projects/${project.id}/episodes/${activeEpisode.id}/srt/${lang}?rtl=${rtlEnabled}`}
+                <button
+                  type="button"
+                  onClick={() => void handleDownloadSrt(lang)}
                   className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-200 hover:border-sky-500 whitespace-nowrap shrink-0"
                 >
                   <Download className="w-3.5 h-3.5 text-sky-400" />
                   <span>{lang.toUpperCase()} .SRT</span>
-                </a>
+                </button>
                 <button
                   type="button"
                   onClick={() => void handleLoadSrtPreview(lang)}

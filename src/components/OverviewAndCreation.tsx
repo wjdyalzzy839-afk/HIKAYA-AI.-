@@ -248,7 +248,7 @@ interface NewProjectViewProps {
   geminiConfigured: boolean;
   openaiConfigured: boolean;
   onCreateProject: (payload: {
-    mode: 'auto' | 'gemini' | 'openai' | 'local';
+    mode: 'auto' | 'gemini' | 'openai' | 'hikaya-local' | 'local';
     title: string;
     japaneseTitle: string;
     genre: string;
@@ -265,8 +265,8 @@ export const NewProjectView: React.FC<NewProjectViewProps> = ({
   const [japaneseTitle, setJapaneseTitle] = useState('');
   const [genre, setGenre] = useState('خيال تاريخي ومغامرة');
   const [premise, setPremise] = useState('');
-  const [mode, setMode] = useState<'auto' | 'gemini' | 'openai' | 'local'>(
-    geminiConfigured || openaiConfigured ? 'auto' : 'local',
+  const [mode, setMode] = useState<'auto' | 'gemini' | 'openai' | 'hikaya-local' | 'local'>(
+    geminiConfigured || openaiConfigured ? 'auto' : 'hikaya-local',
   );
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -293,7 +293,7 @@ export const NewProjectView: React.FC<NewProjectViewProps> = ({
       <div className="border-b border-slate-800/80 pb-4">
         <h2 className="text-2xl font-bold text-slate-100">إنشاء مشروع أنمي جديد</h2>
         <p className="text-sm text-slate-400 mt-1">
-          ابدأ عبر التحويل التلقائي (Google Gemini / OpenAI ChatGPT)، أو اختر مزوداً محدداً، أو أنشئ قالباً محلياً يدوياً بدون استدعاء API.
+          ابدأ عبر التحويل التلقائي (Google Gemini / OpenAI ChatGPT)، أو نموذج حكاية المحلي (HIKAYA Local)، أو قالب يدوي بدون استدعاء API.
         </p>
       </div>
 
@@ -334,6 +334,17 @@ export const NewProjectView: React.FC<NewProjectViewProps> = ({
           </button>
           <button
             type="button"
+            onClick={() => setMode('hikaya-local')}
+            className={`px-3.5 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+              mode === 'hikaya-local'
+                ? 'bg-cyan-400 text-slate-950'
+                : 'text-slate-300 hover:text-white'
+            }`}
+          >
+            نموذج حكاية المحلي (HIKAYA Local)
+          </button>
+          <button
+            type="button"
             onClick={() => setMode('local')}
             className={`px-3.5 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
               mode === 'local'
@@ -341,9 +352,15 @@ export const NewProjectView: React.FC<NewProjectViewProps> = ({
                 : 'text-slate-300 hover:text-white'
             }`}
           >
-            مشروع محلي يدوي (بدون API)
+            قالب يدوي (بدون API)
           </button>
         </div>
+
+        {mode === 'hikaya-local' && (
+          <div className="rounded-md border border-cyan-500/30 bg-cyan-500/10 px-4 py-2.5 text-xs text-cyan-200 leading-relaxed">
+            يعتمد نموذج حكاية المحلي على قاعدة المعارف الموثقة (<span className="font-mono">data/knowledge.json</span>) ومحرك التقطيع <span className="font-mono">HikayaTokenizer</span> لبناء مسودة أولية مترابطة من 3 مشاهد مجاناً دون الحاجة لمفاتيح خارجية (قدرته الإبداعية أقل من Gemini/OpenAI).
+          </div>
+        )}
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div>
@@ -371,7 +388,7 @@ export const NewProjectView: React.FC<NewProjectViewProps> = ({
           </div>
         </div>
 
-        {mode === 'local' && (
+        {(mode === 'local' || mode === 'hikaya-local') && (
           <div>
             <label className="block text-xs font-medium text-slate-300 mb-1.5">
               العنوان الياباني
@@ -416,10 +433,12 @@ export const NewProjectView: React.FC<NewProjectViewProps> = ({
               {submitting
                 ? 'جاري بناء المشروع...'
                 : mode === 'local'
-                  ? 'إنشاء المشروع محلياً'
-                  : mode === 'auto'
-                    ? 'توليد المسلسل عبر التحويل التلقائي (Multi-Provider)'
-                    : `توليد المسلسل عبر ${mode === 'openai' ? 'OpenAI ChatGPT' : 'Google Gemini'}`}
+                  ? 'إنشاء القالب اليدوي محلياً'
+                  : mode === 'hikaya-local'
+                    ? 'توليد مسودة عبر نموذج حكاية المحلي'
+                    : mode === 'auto'
+                      ? 'توليد المسلسل عبر التحويل التلقائي (Multi-Provider)'
+                      : `توليد المسلسل عبر ${mode === 'openai' ? 'OpenAI ChatGPT' : 'Google Gemini'}`}
             </span>
           </button>
         </div>

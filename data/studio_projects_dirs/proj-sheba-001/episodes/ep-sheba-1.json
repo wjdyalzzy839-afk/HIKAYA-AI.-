@@ -4,7 +4,7 @@
   "episodeNumber": 1,
   "title": "الحلقة الأولى: صدى السد القديم",
   "synopsis": "يلتقي زيد وليلى عند أنقاض سد مأرب لاختبار إسطرلاب غامض، فيفتحان بوابة قاعة الخرائط السفلية.",
-  "status": "scripted",
+  "status": "qc_passed",
   "scenes": [
     {
       "id": "scene-sheba-1",
@@ -1163,5 +1163,190 @@
         }
       ]
     }
-  ]
+  ],
+  "qcReport": {
+    "episodeId": "ep-sheba-1",
+    "generatedAt": "2026-11-29T20:19:48.387Z",
+    "overallScore": 97,
+    "approved": true,
+    "criticalFailureCount": 0,
+    "warningCount": 2,
+    "checks": [
+      {
+        "code": "QC-01",
+        "label": "ثبات هوية الشخصيات والمرجع البصري",
+        "critical": true,
+        "passed": true,
+        "score": 100,
+        "details": "جميع الشخصيات في المشاهد تمتلك ملف هوية ومرجعاً بصرياً.",
+        "affectedSceneIds": [],
+        "suggestions": [],
+        "status": "PASS"
+      },
+      {
+        "code": "QC-02",
+        "label": "ثبات الملابس والوجوه والتعبيرات",
+        "critical": false,
+        "passed": true,
+        "score": 100,
+        "details": "جميع اللقطات محددة التعبيرات والحركات.",
+        "affectedSceneIds": [],
+        "suggestions": [],
+        "status": "PASS"
+      },
+      {
+        "code": "QC-03",
+        "label": "جاهزية أوامر التصميم البصري والإطارات",
+        "critical": true,
+        "passed": true,
+        "score": 100,
+        "details": "جميع اللقطات تحتوي أوامر وصفية ومشاهد مرسومة.",
+        "affectedSceneIds": [],
+        "suggestions": [],
+        "status": "PASS"
+      },
+      {
+        "code": "QC-04",
+        "label": "حركة الكاميرا وتوقيت اللقطات",
+        "critical": true,
+        "passed": true,
+        "score": 100,
+        "details": "حركات الكاميرا والمدد الزمنية مضبوطة لكل لقطة.",
+        "affectedSceneIds": [],
+        "suggestions": [],
+        "status": "PASS"
+      },
+      {
+        "code": "QC-05",
+        "label": "جودة التمثيل الصوتي (TTS Audio)",
+        "critical": false,
+        "passed": false,
+        "score": 75,
+        "details": "2 مشهد بانتظار توليد الصوت من استوديو الصوت (تحذير غير مانع للتصدير).",
+        "affectedSceneIds": [
+          "scene-sheba-1",
+          "scene-sheba-2"
+        ],
+        "suggestions": [
+          "افتح استوديو الصوت أو الدبلجة لتوليد الصوت عبر Gemini/OpenAI TTS."
+        ],
+        "status": "WARNING"
+      },
+      {
+        "code": "QC-06",
+        "label": "تزامن حركة الشفاه (Lip-Sync Visemes)",
+        "critical": false,
+        "passed": true,
+        "score": 100,
+        "details": "تم حساب مخطط الشفاه لكل سطر حوار.",
+        "affectedSceneIds": [],
+        "suggestions": [],
+        "status": "PASS"
+      },
+      {
+        "code": "QC-07",
+        "label": "اكتمال الترجمة العربية واليابانية",
+        "critical": true,
+        "passed": true,
+        "score": 100,
+        "details": "الترجمة العربية والحوار الياباني مكتملان لكل المشاهد.",
+        "affectedSceneIds": [],
+        "suggestions": [],
+        "status": "PASS"
+      },
+      {
+        "code": "QC-08",
+        "label": "تناسق الانتقالات والإضاءة بين المشاهد",
+        "critical": false,
+        "passed": true,
+        "score": 100,
+        "details": "الانتقالات والإضاءة محددة بوضوح.",
+        "affectedSceneIds": [],
+        "suggestions": [],
+        "status": "PASS"
+      },
+      {
+        "code": "QC-09",
+        "label": "استمرارية الأحداث ومعرفة الشخصيات",
+        "critical": true,
+        "passed": true,
+        "score": 100,
+        "details": "لم تُكتشف تناقضات زمنية أو ظهور مبكر أو تسرب معرفي في الحوار.",
+        "affectedSceneIds": [],
+        "suggestions": [],
+        "status": "PASS"
+      },
+      {
+        "code": "QC-10",
+        "label": "تدقيق الحقائق التاريخية/الجغرافية عبر HIKAYA",
+        "critical": false,
+        "passed": false,
+        "score": 85,
+        "details": "توجد مشاهد تلامس حقائق في قاعدة المعرفة بانتظار الاعتماد البشري (تحذير).",
+        "affectedSceneIds": [
+          "scene-sheba-2"
+        ],
+        "suggestions": [
+          "اعتمد السجلات التاريخية من محرك المعرفة قبل النشر النهائي."
+        ],
+        "status": "WARNING"
+      },
+      {
+        "code": "QC-11",
+        "label": "جاهزية حزمة التصدير (ZIP + SRT + MP4)",
+        "critical": true,
+        "passed": true,
+        "score": 100,
+        "details": "الحلقة جاهزة لتصدير حزمة المشروع والترجمة ومقاطع الفيديو.",
+        "affectedSceneIds": [],
+        "suggestions": [],
+        "status": "PASS"
+      },
+      {
+        "code": "QC-12",
+        "label": "سلامة ملفات الصور والفيديو المرتبطة على الخادم (FFprobe)",
+        "critical": true,
+        "passed": true,
+        "score": 100,
+        "details": "جميع روابط الصور المولدة وملفات الفيديو MP4 صالحة ومفحوصة عبر FFprobe.",
+        "affectedSceneIds": [],
+        "suggestions": [],
+        "status": "PASS"
+      },
+      {
+        "code": "QC-13",
+        "label": "تسلسل المشاهد وتماسك ترتيب اللقطات",
+        "critical": true,
+        "passed": true,
+        "score": 100,
+        "details": "ترقيم المشاهد وتسلسل اللقطات متسقان دون فجوات.",
+        "affectedSceneIds": [],
+        "suggestions": [],
+        "status": "PASS"
+      },
+      {
+        "code": "QC-14",
+        "label": "اكتشاف المشاهد المكررة وانحراف الملابس",
+        "critical": false,
+        "passed": true,
+        "score": 100,
+        "details": "لا توجد مشاهد مكررة أو انحرافات غير مصرح بها في ملابس الشخصيات.",
+        "affectedSceneIds": [],
+        "suggestions": [],
+        "status": "PASS"
+      },
+      {
+        "code": "QC-15",
+        "label": "تزامن مدة الصوت والحوار مع مدة المشهد",
+        "critical": false,
+        "passed": true,
+        "score": 100,
+        "details": "مدد اللقطات متوافقة زمنياً مع طول الحوار في كل مشهد.",
+        "affectedSceneIds": [],
+        "suggestions": [],
+        "status": "PASS"
+      }
+    ],
+    "scenesNeedingRepair": []
+  }
 }

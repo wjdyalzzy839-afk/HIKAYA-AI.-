@@ -21,6 +21,7 @@ import type { StudioAuthStatus } from '../App.tsx';
 import type {
   AnimeProject,
   FailoverPrioritySettings,
+  LocalModelBenchmarkResult,
   LocalModelInferenceResult,
   LocalModelStatus,
   ManagedProviderId,
@@ -81,6 +82,7 @@ export const ProvidersManagementView: React.FC<ProvidersManagementViewProps> = (
   const [localModelStatus, setLocalModelStatus] = useState<LocalModelStatus | null>(null);
   const [localPrompt, setLocalPrompt] = useState('ما هو موقع اليمن أو مملكة سبأ؟');
   const [localInference, setLocalInference] = useState<LocalModelInferenceResult | null>(null);
+  const [localBenchmark, setLocalBenchmark] = useState<LocalModelBenchmarkResult | null>(null);
   const [approveTrain, setApproveTrain] = useState(false);
   const [trainEpochs, setTrainEpochs] = useState(2);
   const [trainPlanMsg, setTrainPlanMsg] = useState<string | null>(null);
@@ -140,7 +142,7 @@ export const ProvidersManagementView: React.FC<ProvidersManagementViewProps> = (
   const loadManagementState = useCallback(async () => {
     const authHeaders = getHeaders(false);
     const [mgmtRes, usageRes, modelRes] = await Promise.all([
-      fetch('/api/providers/management'),
+      fetch('/api/providers/management', { headers: authHeaders }),
       fetch('/api/usage/summary', { headers: authHeaders }),
       fetch('/api/model/status'),
     ]);
@@ -157,21 +159,26 @@ export const ProvidersManagementView: React.FC<ProvidersManagementViewProps> = (
       if (uData.projectBudgets?.[activeProject.id]) {
         setBudgetStatus(uData.projectBudgets[activeProject.id]);
       }
+    } else {
+      setUsageSummary(null);
+      setBudgetStatus(null);
     }
     if (modelRes.ok) {
       setLocalModelStatus(await modelRes.json());
     }
 
-    if (adminToken) {
+    if (adminToken && authStatus.role !== 'member') {
       const secRes = await fetch('/api/audit/security?limit=40', { headers: authHeaders });
       if (secRes.ok) {
         const secData = await secRes.json();
         setSecurityEvents(secData.events ?? []);
+      } else {
+        setSecurityEvents([]);
       }
     } else {
       setSecurityEvents([]);
     }
-  }, [activeProject.id, adminToken, getHeaders]);
+  }, [activeProject.id, adminToken, authStatus.role, getHeaders]);
 
   useEffect(() => {
     void loadManagementState();
@@ -220,7 +227,30 @@ export const ProvidersManagementView: React.FC<ProvidersManagementViewProps> = (
         headers: getHeaders(false),
       });
       await onSetAdminToken(null);
-      setBanner({ type: 'ok', text: 'تم إنهاء جلسة المسؤول ومسح رمز الجلسة من الذاكرة.' });
+      setBanner({ type: 'ok', text: 'تم إنهاء الجلسة ومسح رمز المصادقة من الذاكرة.' });
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleMemberSession = async () => {
+    setAuthBusy(true);
+    setBanner(null);
+    try {
+      const res = await fetch('/api/auth/member', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ workspaceId: workspaceDraft.trim() || 'member-workspace' }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'تعذر فتح جلسة العضو.');
+      await onSetAdminToken(data.token ?? null);
+      setBanner({
+        type: 'ok',
+        text: `تم فتح جلسة مستخدم محدودة الصلاحية (MEMBER) لمساحة العمل ${data.workspaceId}.`,
+      });
+    } catch (err: any) {
+      setBanner({ type: 'err', text: err?.message || 'تعذر فتح جلسة العضو.' });
     } finally {
       setAuthBusy(false);
     }
@@ -392,7 +422,7 @@ export const ProvidersManagementView: React.FC<ProvidersManagementViewProps> = (
     try {
       const res = await fetch('/api/model/infer', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getHeaders(true),
         body: JSON.stringify({ prompt: localPrompt }),
       });
       const data = await res.json();
@@ -400,6 +430,21 @@ export const ProvidersManagementView: React.FC<ProvidersManagementViewProps> = (
       setLocalInference(data);
     } catch (err: any) {
       setBanner({ type: 'err', text: err?.message || 'تعذر تشغيل الاستدلال المحلي.' });
+    } finally {
+      setBusyExtra(null);
+    }
+  };
+
+  const handleRunBenchmark = async () => {
+    setBusyExtra('model-benchmark');
+    setBanner(null);
+    try {
+      const res = await fetch('/api/model/benchmark');
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'تعذر تشغيل تقييم النموذج المحلي.');
+      setLocalBenchmark(data);
+    } catch (err: any) {
+      setBanner({ type: 'err', text: err?.message || 'فشل تقييم النموذج المحلي.' });
     } finally {
       setBusyExtra(null);
     }
@@ -638,6 +683,15 @@ export const ProvidersManagementView: React.FC<ProvidersManagementViewProps> = (
                     ? 'تسجيل دخول المسؤول'
                     : 'اعتماد كلمة مرور المسؤول'}
               </span>
+            </button>
+            <button
+              type="button"
+              disabled={authBusy}
+              onClick={() => void handleMemberSession()}
+              className="inline-flex items-center gap-1.5 rounded border border-sky-500/40 bg-sky-500/10 px-3 py-2 font-semibold text-sky-300 hover:bg-sky-500/20 disabled:opacity-50 whitespace-nowrap shrink-0"
+              title="فتح جلسة مستخدم محدودة الصلاحيات ومعزولة بمساحة العمل"
+            >
+              <span>جلسة عضو (Member Workspace)</span>
             </button>
           </div>
         )}
@@ -1353,6 +1407,76 @@ export const ProvidersManagementView: React.FC<ProvidersManagementViewProps> = (
               </div>
             )}
           </div>
+        </div>
+
+        {/* Automated Quality Benchmark for HIKAYA Local Model */}
+        <div className="rounded border border-slate-800 bg-slate-950 p-4 space-y-3 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="font-semibold text-cyan-300">
+                تقييم جودة النموذج المحلي (Automated Quality Benchmark)
+              </div>
+              <div className="text-slate-400">
+                يختبر استرجاع المعارف العربية، تغطية مفردات <span className="font-mono">HikayaTokenizer</span>، وجودة الإجابات دون المساس بالأوزان الأصلية.
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={busyExtra === 'model-benchmark'}
+              onClick={() => void handleRunBenchmark()}
+              className="rounded border border-cyan-500/40 bg-cyan-500/15 px-3 py-1.5 font-semibold text-cyan-300 hover:bg-cyan-500/25 disabled:opacity-50 whitespace-nowrap shrink-0"
+            >
+              {busyExtra === 'model-benchmark' ? 'جاري التقييم...' : 'تقييم جودة النموذج المحلي (Benchmark)'}
+            </button>
+          </div>
+
+          {localBenchmark && (
+            <div className="space-y-3 pt-2 border-t border-slate-800/80">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono">
+                <div className="rounded border border-slate-800 bg-[#0B101B] p-2.5">
+                  <div className="text-slate-500">الحالات الناجحة</div>
+                  <div className="text-emerald-400 font-bold mt-0.5">
+                    {localBenchmark.passedCases}/{localBenchmark.totalCases}
+                  </div>
+                </div>
+                <div className="rounded border border-slate-800 bg-[#0B101B] p-2.5">
+                  <div className="text-slate-500">متوسط التقييم</div>
+                  <div className="text-sky-300 font-bold mt-0.5">
+                    {Math.round(localBenchmark.avgEvaluationScore)}%
+                  </div>
+                </div>
+                <div className="rounded border border-slate-800 bg-[#0B101B] p-2.5">
+                  <div className="text-slate-500">تغطية المفردات</div>
+                  <div className="text-amber-300 font-bold mt-0.5">
+                    {localBenchmark.vocabCoveragePct}%
+                  </div>
+                </div>
+                <div className="rounded border border-slate-800 bg-[#0B101B] p-2.5">
+                  <div className="text-slate-500">وضع الاستدلال</div>
+                  <div className="text-slate-200 font-bold mt-0.5 truncate">
+                    {localBenchmark.inferenceMode === 'pytorch_runtime' ? 'PyTorch Runtime' : 'Retrieval + Tokenizer'}
+                  </div>
+                </div>
+              </div>
+              <div className="rounded border border-amber-500/30 bg-amber-500/10 p-2.5 text-amber-200 leading-relaxed">
+                {localBenchmark.honestCapabilitySummary}
+              </div>
+              <div className="space-y-1 max-h-40 overflow-y-auto">
+                {localBenchmark.caseResults.map((c, idx) => (
+                  <div
+                    key={idx}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded border border-slate-800/80 bg-[#0B101B] px-2.5 py-1.5"
+                  >
+                    <span className="text-slate-200">{c.question}</span>
+                    <span className="font-mono text-slate-400">
+                      {c.passed ? 'PASS' : 'FAIL'} · score={c.evaluationScore} · fact=
+                      {c.matchedFactId ?? 'none'}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       </section>
 

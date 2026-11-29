@@ -34,6 +34,7 @@ import {
   generateVisemeTimeline,
 } from '../src/studio/lipSyncEngine.ts';
 import {
+  evaluateLocalModelQuality,
   getLocalModelStatus,
   prepareTrainingPlan,
   runLocalModelInference,
@@ -46,17 +47,26 @@ import { QualityControlEngine } from '../src/studio/qcEngine.ts';
 import { reviewEpisodeScript } from '../src/studio/scriptReviewer.ts';
 import {
   canAccessProject,
+  createRequireAdminMiddleware,
+  createRequireAuthIfConfiguredMiddleware,
   SecurityAuditLogger,
   StudioAdminAuthManager,
   validateExternalHttpUrl,
   validateUploadedBackupPayload,
 } from '../src/studio/securityMiddleware.ts';
 import {
+  generateEpisodeWithLocalModel,
+  generateSeriesWithLocalModel,
+} from '../src/studio/storyEngine.ts';
+import {
   GENERATED_VIDEOS_DIR,
   probeVideoFile,
   renderAnimeVideoMP4,
 } from '../src/studio/videoEngine.ts';
-import { synthesizeDialogueVoice } from '../src/studio/voiceEngine.ts';
+import {
+  buildEpisodeSubtitlesSRT,
+  synthesizeDialogueVoice,
+} from '../src/studio/voiceEngine.ts';
 
 const TEMP_FILES = [
   path.resolve('data/studio_projects_test.json'),
@@ -803,6 +813,289 @@ test('ProjectStore organizes per-project dirs, imports legacy JSON, and Pipeline
   assert.equal(executorCalls, 0);
   assert.equal(blockedRun.status, 'paused');
   assert.equal(blockedRun.stages[0].errorCategory, 'budget_exceeded');
+});
+
+test('Encrypted ZIP bundles omit plaintext project JSON and decrypt cleanly, and upload validator blocks prototype pollution & traversal', async () => {
+  const store = new ProjectStore(TEMP_FILES[0]);
+  const project = store.listProjects()[0];
+  assert.ok(project);
+
+  const encZipBuf = await createProjectBundleZip(project, {
+    encryptPassphrase: 'ZipVaultPass#2026',
+  });
+  const zip = await JSZip.loadAsync(encZipBuf);
+  assert.equal(zip.file('project.json'), null);
+  assert.equal(zip.file('characters.json'), null);
+  const encEntry = zip.file('encrypted_project_bundle_v2.enc.json');
+  assert.ok(encEntry);
+
+  const encEnvelope = JSON.parse(await encEntry.async('string'));
+  assert.equal(encEnvelope.format, 'HIKAYA-ENCRYPTED-BACKUP-V2');
+  const decrypted = decryptAndVerifyBackupEnvelope(encEnvelope, 'ZipVaultPass#2026');
+  assert.equal(decrypted.project.id, project.id);
+
+  // Prototype pollution check (via JSON.parse preserving __proto__ property)
+  const protoPayload = JSON.parse('{"format":"HIKAYA-PROJECT-BACKUP-V1","__proto__":{"polluted":true}}');
+  const protoCheck = validateUploadedBackupPayload(protoPayload);
+  assert.equal(protoCheck.valid, false);
+
+  const traversalCheck = validateUploadedBackupPayload({
+    format: 'HIKAYA-PROJECT-BACKUP-V1',
+    project: { imageUrl: '../../etc/passwd' },
+  });
+  assert.equal(traversalCheck.valid, false);
+});
+
+test('HIKAYA Local Model Benchmark, Story/Episode local drafting, and Arabic normalization work end-to-end', () => {
+  const benchmark = evaluateLocalModelQuality();
+  assert.ok(benchmark.totalCases >= 3);
+  assert.ok(benchmark.passedCases >= 2);
+  assert.ok(benchmark.vocabCoveragePct > 0);
+  assert.ok(benchmark.honestCapabilitySummary.includes('Gemini'));
+
+  // Diacritics/hamza normalization in local inference
+  const normalizedInfer = runLocalModelInference('أَيْنَ تَقَعُ مَمْلَكَةُ سَبَأٍ؟');
+  assert.ok(normalizedInfer.outputText.length > 10);
+
+  const localSeries = generateSeriesWithLocalModel(
+    'رحلة باحثة يمنية لاكتشاف أسرار سد مأرب القديم',
+    'تاريخي ومغامرة',
+    'حارسات مأرب',
+  );
+  assert.equal(localSeries.title, 'حارسات مأرب');
+  assert.equal(localSeries.episodes.length, 1);
+  assert.ok(localSeries.episodes[0].scenes.length >= 3);
+
+  const localEp2 = generateEpisodeWithLocalModel(localSeries, 2, 'اكتشاف النقش المفقود داخل المعبد');
+  assert.equal(localEp2.episodeNumber, 2);
+  assert.ok(localEp2.scenes.length >= 2);
+});
+
+test('AI Script Reviewer detects plot holes, weak/repetitive scenes, and duplicate dialogue lines without mutating script', async () => {
+  const store = new ProjectStore(TEMP_FILES[0]);
+  const project = structuredClone(store.listProjects()[0]);
+  assert.ok(project);
+
+  // Introduce unresolved event dependency, near-duplicate adjacent scenes, and repeated dialogue
+  project.continuity.eventDependencies.push({
+    eventId: 'evt-unresolved',
+    dependsOnEventId: 'evt-missing-prerequisite',
+  });
+  const ep = project.episodes[0];
+  const baseScene = structuredClone(ep.scenes[0]);
+  baseScene.id = 'sc-weak-dup';
+  baseScene.sceneNumber = ep.scenes.length + 1;
+  baseScene.summary = 'نفس السطر المتكرر في المشهد السابق بالضبط لتكرار الأحداث.';
+  baseScene.dialogues = [
+    { ...baseScene.dialogues[0], id: 'dlg-dup-1', arabicSubtitle: 'علينا حماية الخريطة القديمة الآن.' },
+    { ...baseScene.dialogues[0], id: 'dlg-dup-2', arabicSubtitle: 'علينا حماية الخريطة القديمة الآن.' },
+  ];
+  const baseSceneCopy = structuredClone(baseScene);
+  baseSceneCopy.id = 'sc-weak-dup-2';
+  baseSceneCopy.sceneNumber = ep.scenes.length + 2;
+  baseSceneCopy.shots = [];
+  ep.scenes.push(baseScene, baseSceneCopy);
+
+  const beforeJson = JSON.stringify(ep);
+  const review = await reviewEpisodeScript(project, ep, { includeAiCritique: false });
+  assert.equal(JSON.stringify(ep), beforeJson);
+  assert.ok(review.issues.some((i) => i.category === 'plot_hole'));
+  assert.ok(review.issues.some((i) => i.category === 'weak_scene'));
+  assert.ok(review.issues.some((i) => i.category === 'dialogue'));
+});
+
+test('Admin vs Member RBAC rejects member role on admin middleware with 403 while permitting auth-if-configured on member workspace', () => {
+  const authPath = path.resolve('data/.hikaya_admin_auth_rbac_test.json');
+  TEMP_FILES.push(authPath);
+  if (fs.existsSync(authPath)) fs.unlinkSync(authPath);
+
+  const authMgr = new StudioAdminAuthManager(authPath);
+  const adminTok = authMgr.claimFirstAdmin('StrongAdmin#2026');
+  const memberTok = authMgr.issueToken('member', 'ws-team-1');
+
+  assert.equal(authMgr.verifyToken(adminTok).role, 'admin');
+  assert.equal(authMgr.verifyToken(memberTok).role, 'member');
+  assert.equal(authMgr.verifyToken(memberTok).workspaceId, 'ws-team-1');
+
+  const requireAdmin = createRequireAdminMiddleware(authMgr);
+  const requireAuth = createRequireAuthIfConfiguredMiddleware(authMgr);
+
+  const makeMockRes = () => {
+    const out: { statusCode: number; body: any } = { statusCode: 200, body: null };
+    return {
+      out,
+      status(code: number) {
+        out.statusCode = code;
+        return this;
+      },
+      json(payload: any) {
+        out.body = payload;
+        return this;
+      },
+    };
+  };
+
+  // Unauthenticated -> 401 on admin & auth-if-configured
+  const unauthRes = makeMockRes();
+  let nextCalled = false;
+  requireAdmin({ header: () => undefined, method: 'PUT', path: '/api/test' } as any, unauthRes as any, () => {
+    nextCalled = true;
+  });
+  assert.equal(nextCalled, false);
+  assert.equal(unauthRes.out.statusCode, 401);
+
+  // Member -> 403 on admin-only, allowed on workspace member auth
+  const memberAdminRes = makeMockRes();
+  requireAdmin(
+    { header: (k: string) => (k.toLowerCase() === 'authorization' ? `Bearer ${memberTok}` : undefined), method: 'PUT', path: '/api/test' } as any,
+    memberAdminRes as any,
+    () => {
+      nextCalled = true;
+    },
+  );
+  assert.equal(nextCalled, false);
+  assert.equal(memberAdminRes.out.statusCode, 403);
+
+  const memberAllowedRes = makeMockRes();
+  requireAuth(
+    { header: (k: string) => (k.toLowerCase() === 'authorization' ? `Bearer ${memberTok}` : undefined), method: 'POST', path: '/api/ai/run' } as any,
+    memberAllowedRes as any,
+    () => {
+      nextCalled = true;
+    },
+  );
+  assert.equal(nextCalled, true);
+
+  // Admin -> passes requireAdmin
+  nextCalled = false;
+  const adminRes = makeMockRes();
+  requireAdmin(
+    { header: (k: string) => (k.toLowerCase() === 'authorization' ? `Bearer ${adminTok}` : undefined), method: 'PUT', path: '/api/test' } as any,
+    adminRes as any,
+    () => {
+      nextCalled = true;
+    },
+  );
+  assert.equal(nextCalled, true);
+});
+
+test('END-TO-END FULL ANIME PRODUCTION CYCLE: New Project -> Storyboard -> Continuity -> LipSync -> FFmpeg MP4 -> Trilingual SRT -> QC -> Encrypted ZIP -> Backup/Snapshot Restore', async () => {
+  const e2eStorePath = path.resolve('data/studio_projects_e2e_test.json');
+  TEMP_FILES.push(
+    e2eStorePath,
+    path.resolve('data/studio_projects_e2e_test_meta.db'),
+  );
+  TEMP_DIRS.push(path.resolve('data/studio_projects_e2e_test_dirs'));
+  if (fs.existsSync(e2eStorePath)) fs.unlinkSync(e2eStorePath);
+
+  const store = new ProjectStore(e2eStorePath);
+
+  // 1) Create brand-new series from idea via HIKAYA Local StoryEngine
+  const createdProject = generateSeriesWithLocalModel(
+    'حارسات سد مأرب يعثرن على البوابة المفقودة في شبه الجزيرة العربية',
+    'خيال تاريخي ومغامرة',
+    'أسرار سد مأرب',
+  );
+  createdProject.ownerWorkspaceId = 'ws-e2e-prod';
+  store.saveProject(createdProject);
+  assert.ok(createdProject.snapshots && createdProject.snapshots.length >= 1, 'Expected auto-snapshot on initial save');
+
+  // 2) Verify Character Consistency Profiles & Storyboard Shots
+  assert.ok(createdProject.characters.length >= 2);
+  for (const ch of createdProject.characters) {
+    assert.ok(ch.referenceSheet.palette.primary.startsWith('#'));
+    assert.ok(ch.voiceProfile.geminiVoiceName.length > 0);
+  }
+
+  // 3) Generate Episode 2 & augment Storyboard/Screenplay
+  const ep2 = generateEpisodeWithLocalModel(
+    createdProject,
+    2,
+    'مواجهة حارس النقش الذهبي داخل قاعة الخرائط السفلية',
+  );
+  createdProject.episodes.push(ep2);
+  const manualSnap = store.createSnapshot(createdProject.id, 'Pre-Production Freeze');
+  store.saveProject(createdProject);
+
+  // 4) Continuity Audit + Non-Destructive AI Script Reviewer + AI Art Director
+  const search = new KnowledgeSearch(path.resolve('data/knowledge.json'));
+  const continuity = new ContinuityEngine(search);
+  const contIssues = continuity.auditEpisode(createdProject, ep2);
+  assert.ok(Array.isArray(contIssues));
+
+  const scriptReview = await reviewEpisodeScript(createdProject, ep2, { includeAiCritique: false });
+  assert.equal(scriptReview.nonDestructive, true);
+  assert.ok(scriptReview.scriptScore >= 30);
+
+  const artReview = await reviewProjectArtDirection(createdProject, {
+    episodeId: ep2.id,
+    includeAiCritique: false,
+  });
+  assert.equal(artReview.nonDestructive, true);
+  assert.ok(artReview.visualScore >= 20);
+
+  // 5) Arabic + Japanese Lip-Sync Viseme Assignment
+  for (const sc of ep2.scenes) {
+    for (const dlg of sc.dialogues) {
+      const lip = generateVisemeAnalysis(dlg.arabicSubtitle || dlg.japaneseText, dlg.durationSec, dlg.emotion);
+      assert.ok(lip.visemes.length >= 3);
+      dlg.visemes = lip.visemes;
+    }
+  }
+
+  // 6) Render Real FFmpeg MP4 Video for Episode 2
+  const renderedMp4 = renderAnimeVideoMP4({
+    project: createdProject,
+    episode: ep2,
+    subtitleLang: 'ar',
+  });
+  const mp4DiskPath = path.join(GENERATED_VIDEOS_DIR, renderedMp4.fileName);
+  CREATED_TEST_VIDEOS.push(mp4DiskPath);
+  assert.ok(fs.existsSync(mp4DiskPath));
+  const probed = probeVideoFile(mp4DiskPath);
+  assert.equal(probed.valid, true);
+  assert.equal(probed.hasAudioTrack, true);
+  assert.equal(probed.width, 1280);
+  assert.equal(probed.height, 720);
+  ep2.renderedVideos = [renderedMp4];
+
+  // 7) Trilingual RTL/LTR Subtitles SRT Generation
+  const srtAr = buildEpisodeSubtitlesSRT(ep2, 'ar', undefined, { rtlArabic: true });
+  const srtEn = buildEpisodeSubtitlesSRT(ep2, 'en', undefined, { rtlArabic: false });
+  const srtJa = buildEpisodeSubtitlesSRT(ep2, 'ja', undefined, { rtlArabic: false });
+  assert.ok(srtAr.includes('00:00:'));
+  assert.ok(srtAr.includes('\u202B'));
+  assert.ok(srtEn.includes('-->'));
+  assert.ok(srtJa.includes('-->'));
+
+  // 8) Run 15-Check QC & Export Manifest
+  const qc = new QualityControlEngine(continuity);
+  const qcReport = qc.evaluateEpisode(createdProject, ep2);
+  ep2.qcReport = qcReport;
+  assert.equal(qcReport.checks.length, 15);
+  assert.equal(qcReport.checks.find((c) => c.code === 'QC-15')?.passed, true);
+
+  store.saveProject(createdProject);
+  const manifest = buildExportManifest(createdProject, qcReport.checks.filter((c) => c.status === 'FAIL').map((c) => c.label));
+  assert.ok(manifest.totalFiles >= 8);
+  assert.ok(manifest.entries.every((e) => e.sha256.length === 64));
+
+  // 9) Encrypted ZIP Export + Encrypted Backup V2 Roundtrip Restore
+  const zipBuffer = await createProjectBundleZip(createdProject, { encryptPassphrase: 'ProductionCycle#2026' });
+  const zip = await JSZip.loadAsync(zipBuffer);
+  assert.ok(zip.file('encrypted_project_bundle_v2.enc.json'));
+  assert.ok(zip.file(`episodes/S${ep2.seasonNumber}E${ep2.episodeNumber}/videos/${renderedMp4.fileName}`));
+
+  const encBackup = store.exportEncryptedProjectBackup(createdProject.id, 'MasterVaultPass#2026');
+  const restoredProject = store.restoreProjectBackup(encBackup, 'MasterVaultPass#2026', 'ws-e2e-restored');
+  assert.equal(restoredProject.title, 'أسرار سد مأرب');
+  assert.equal(restoredProject.episodes.length, 2);
+  assert.equal(restoredProject.ownerWorkspaceId, 'ws-e2e-restored');
+
+  // 10) Verify Manual Snapshot Restoration works cleanly
+  const rolledBack = store.restoreSnapshot(createdProject.id, manualSnap.id);
+  assert.equal(rolledBack.id, createdProject.id);
+  assert.ok(rolledBack.revisions?.some((r) => r.action === 'snapshot_restored'));
 });
 
 after(() => {
