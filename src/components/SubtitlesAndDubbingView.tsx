@@ -12,6 +12,7 @@ import type { AnimeProject, DialogueLine, Episode } from '../studio/types.ts';
 interface SubtitlesAndDubbingViewProps {
   project: AnimeProject;
   activeEpisode: Episode;
+  adminToken?: string | null;
   onSaveProject: (updated: AnimeProject) => Promise<void>;
   onRefreshProject: (updated: AnimeProject) => void;
 }
@@ -19,6 +20,7 @@ interface SubtitlesAndDubbingViewProps {
 export const SubtitlesAndDubbingView: React.FC<SubtitlesAndDubbingViewProps> = ({
   project,
   activeEpisode,
+  adminToken,
   onSaveProject,
   onRefreshProject,
 }) => {
@@ -89,11 +91,13 @@ export const SubtitlesAndDubbingView: React.FC<SubtitlesAndDubbingViewProps> = (
     setDubbingLineId(dialogueId);
     setBanner(null);
     try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (adminToken) headers.Authorization = `Bearer ${adminToken}`;
       const res = await fetch(
         `/api/studio/projects/${project.id}/episodes/${activeEpisode.id}/dub`,
         {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers,
           body: JSON.stringify({
             sceneId,
             dialogueId,

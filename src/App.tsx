@@ -9,17 +9,20 @@ import {
   Globe,
   Image as ImageIcon,
   KeyRound,
+  Languages,
   Layers,
   LayoutDashboard,
+  Menu,
   Mic,
   PlusSquare,
   Scissors,
   Settings,
+  ShieldCheck,
   Sparkles,
   Users,
   Volume2,
+  X,
 } from 'lucide-react';
-import { ProvidersManagementView } from './components/ProvidersManagementView.tsx';
 import {
   AudioStudioView,
   EditingStudioView,
@@ -43,6 +46,8 @@ import {
   ScreenplayStudioView,
   StoryboardStudioView,
 } from './components/ProductionStudios.tsx';
+import { ProvidersManagementView } from './components/ProvidersManagementView.tsx';
+import { SubtitlesAndDubbingView } from './components/SubtitlesAndDubbingView.tsx';
 import type {
   AIProviderInfo,
   AnimeProject,
@@ -50,6 +55,14 @@ import type {
   ProductionJob,
   StudioSectionId,
 } from './studio/types.ts';
+
+export interface StudioAuthStatus {
+  isAdminConfigured: boolean;
+  authMode: string;
+  authenticated: boolean;
+  workspaceId?: string;
+  role?: 'admin' | 'member';
+}
 
 const NAV_ITEMS: { id: StudioSectionId; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
@@ -64,6 +77,7 @@ const NAV_ITEMS: { id: StudioSectionId; label: string; icon: React.ComponentType
   { id: 'voice', label: 'Voice Studio', icon: Mic },
   { id: 'audio', label: 'Audio Studio', icon: Volume2 },
   { id: 'editing', label: 'Editing Studio', icon: Scissors },
+  { id: 'subtitles', label: 'Subtitles & Dubbing', icon: Languages },
   { id: 'qc', label: 'Quality Control', icon: CheckCircle2 },
   { id: 'export', label: 'Export Center', icon: Archive },
   { id: 'library', label: 'Project Library', icon: FolderOpen },
@@ -73,6 +87,7 @@ const NAV_ITEMS: { id: StudioSectionId; label: string; icon: React.ComponentType
 
 export function App() {
   const [activeSection, setActiveSection] = useState<StudioSectionId>('dashboard');
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [projects, setProjects] = useState<AnimeProject[]>([]);
   const [activeProjectId, setActiveProjectId] = useState<string>('');
   const [activeEpisodeId, setActiveEpisodeId] = useState<string>('');
@@ -82,18 +97,31 @@ export function App() {
   const [geminiConfigured, setGeminiConfigured] = useState(false);
   const [openaiConfigured, setOpenaiConfigured] = useState(false);
   const [envStatus, setEnvStatus] = useState<any>(null);
+  // Kept strictly in React state memory (never stored in localStorage/sessionStorage)
+  const [adminToken, setAdminToken] = useState<string | null>(null);
+  const [authStatus, setAuthStatus] = useState<StudioAuthStatus>({
+    isAdminConfigured: false,
+    authMode: 'first_run_claim',
+    authenticated: false,
+  });
   const [loading, setLoading] = useState(true);
 
-  const loadAll = useCallback(async () => {
+  const loadAll = useCallback(async (tokenOverride?: string | null) => {
+    const tokenToUse = tokenOverride !== undefined ? tokenOverride : adminToken;
+    const headers: Record<string, string> = tokenToUse
+      ? { Authorization: `Bearer ${tokenToUse}` }
+      : {};
     try {
-      const [projRes, auditRes, provRes] = await Promise.all([
-        fetch('/api/studio/projects'),
+      const [projRes, auditRes, provRes, authRes] = await Promise.all([
+        fetch('/api/studio/projects', { headers }),
         fetch('/api/audit'),
         fetch('/api/providers'),
+        fetch('/api/auth/status', { headers }),
       ]);
       const projData = await projRes.json();
       const auditData = await auditRes.json();
       const provData = await provRes.json();
+      const authData = await authRes.json();
 
       const list: AnimeProject[] = projData.projects ?? [];
       setProjects(list);
@@ -103,6 +131,7 @@ export function App() {
       setGeminiConfigured(Boolean(provData.geminiConfigured));
       setOpenaiConfigured(Boolean(provData.openaiConfigured));
       setEnvStatus(provData.env ?? null);
+      setAuthStatus(authData);
 
       if (list.length > 0) {
         setActiveProjectId((prev) => (list.some((p) => p.id === prev) ? prev : list[0].id));
@@ -110,7 +139,7 @@ export function App() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [adminToken]);
 
   useEffect(() => {
     void loadAll();
@@ -121,11 +150,18 @@ export function App() {
     activeProject?.episodes.find((ep) => ep.id === activeEpisodeId) ??
     activeProject?.episodes[0];
 
+  const getAuthHeaders = (json = true): Record<string, string> => {
+    const headers: Record<string, string> = {};
+    if (json) headers['Content-Type'] = 'application/json';
+    if (adminToken) headers.Authorization = `Bearer ${adminToken}`;
+    return headers;
+  };
+
   const handleSaveProject = async (updated: AnimeProject) => {
     setProjects((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
     await fetch(`/api/studio/projects/${updated.id}`, {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getAuthHeaders(true),
       body: JSON.stringify(updated),
     });
   };
@@ -143,7 +179,7 @@ export function App() {
   }) => {
     const res = await fetch('/api/studio/projects', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getAuthHeaders(true),
       body: JSON.stringify(
         payload.mode === 'auto'
           ? { ...payload, mode: 'ai', aiProvider: 'auto' }
@@ -167,7 +203,7 @@ export function App() {
     if (!activeProject) return;
     const res = await fetch(`/api/studio/projects/${activeProject.id}/episodes/generate`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getAuthHeaders(true),
       body: JSON.stringify({ prompt, aiProvider }),
     });
     const data = await res.json();
@@ -179,7 +215,10 @@ export function App() {
   };
 
   const handleDeleteProject = async (id: string) => {
-    await fetch(`/api/studio/projects/${id}`, { method: 'DELETE' });
+    await fetch(`/api/studio/projects/${id}`, {
+      method: 'DELETE',
+      headers: getAuthHeaders(false),
+    });
     await loadAll();
   };
 
@@ -191,20 +230,48 @@ export function App() {
     );
   }
 
+  const navigateTo = (sec: StudioSectionId) => {
+    setActiveSection(sec);
+    setMobileMenuOpen(false);
+  };
+
   return (
-    <div className="min-h-screen bg-[#05070D] text-slate-100 flex">
-      {/* Sidebar Navigation (16 Studio Sections) */}
-      <aside className="w-64 shrink-0 border-l border-slate-800/80 bg-[#070B14] flex flex-col">
-        <div className="px-5 py-5 border-b border-slate-800/80 flex items-center gap-3">
-          <Clapperboard className="w-6 h-6 text-amber-400 shrink-0" />
-          <div className="min-w-0">
-            <div className="font-bold text-base tracking-tight text-slate-50 whitespace-nowrap">
-              HIKAYA AI STUDIO
-            </div>
-            <div className="text-[11px] font-mono text-sky-400 whitespace-nowrap">
-              GOOGLE-V5
+    <div className="min-h-screen bg-[#05070D] text-slate-100 flex relative overflow-x-hidden">
+      {/* Mobile Backdrop Overlay */}
+      {mobileMenuOpen && (
+        <div
+          className="fixed inset-0 z-30 bg-black/70 lg:hidden"
+          onClick={() => setMobileMenuOpen(false)}
+          aria-hidden="true"
+        />
+      )}
+
+      {/* Sidebar Navigation (18 Studio Sections, responsive mobile drawer + desktop fixed column) */}
+      <aside
+        className={`fixed inset-y-0 right-0 z-40 w-64 shrink-0 border-l border-slate-800/80 bg-[#070B14] flex flex-col transition-transform duration-200 lg:static lg:translate-x-0 ${
+          mobileMenuOpen ? 'translate-x-0' : 'translate-x-full lg:translate-x-0'
+        }`}
+      >
+        <div className="px-5 py-5 border-b border-slate-800/80 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <Clapperboard className="w-6 h-6 text-amber-400 shrink-0" />
+            <div className="min-w-0">
+              <div className="font-bold text-base tracking-tight text-slate-50 whitespace-nowrap">
+                HIKAYA AI STUDIO
+              </div>
+              <div className="text-[11px] font-mono text-sky-400 whitespace-nowrap">
+                GOOGLE-V5
+              </div>
             </div>
           </div>
+          <button
+            type="button"
+            onClick={() => setMobileMenuOpen(false)}
+            className="lg:hidden rounded p-1 text-slate-400 hover:text-slate-100"
+            aria-label="إغلاق القائمة"
+          >
+            <X className="w-4 h-4" />
+          </button>
         </div>
 
         <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-1" aria-label="أقسام الاستوديو">
@@ -215,7 +282,7 @@ export function App() {
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setActiveSection(item.id)}
+                onClick={() => navigateTo(item.id)}
                 className={`w-full flex items-center gap-3 rounded-md px-3 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                   isActive
                     ? 'bg-sky-500/15 text-sky-300 border border-sky-500/40'
@@ -233,17 +300,27 @@ export function App() {
       {/* Main Content Area */}
       <div className="flex-1 min-w-0 flex flex-col">
         {/* Clean 3-Zone Top Header */}
-        <header className="h-16 border-b border-slate-800/80 bg-[#070B14]/90 px-6 flex items-center justify-between gap-8 shrink-0">
-          <div className="text-sm font-semibold text-slate-200 whitespace-nowrap shrink-0 truncate">
-            {activeProject.title}
+        <header className="h-16 border-b border-slate-800/80 bg-[#070B14]/90 px-4 lg:px-6 flex items-center justify-between gap-3 shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              className="lg:hidden rounded-md border border-slate-700 bg-slate-900 p-2 text-slate-200 hover:bg-slate-800 shrink-0"
+              aria-label="فتح قائمة الأقسام"
+            >
+              <Menu className="w-4 h-4" />
+            </button>
+            <div className="text-sm font-semibold text-slate-200 truncate">
+              {activeProject.title}
+            </div>
           </div>
 
-          <div className="flex items-center gap-4 text-xs text-slate-400 whitespace-nowrap shrink-0">
+          <div className="flex items-center gap-3 text-xs text-slate-400 min-w-0">
             {activeProject.episodes.length > 0 && (
               <select
                 value={activeEpisode?.id ?? ''}
                 onChange={(e) => setActiveEpisodeId(e.target.value)}
-                className="rounded border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-200"
+                className="max-w-[140px] sm:max-w-xs rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-200 truncate"
                 aria-label="اختيار الحلقة"
               >
                 {activeProject.episodes.map((ep) => (
@@ -255,25 +332,38 @@ export function App() {
             )}
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={() => setActiveSection('export')}
-              className="rounded-md bg-amber-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-amber-400 transition-colors whitespace-nowrap shrink-0"
+              onClick={() => navigateTo('ai-providers')}
+              className={`hidden sm:inline-flex items-center gap-1 rounded-md border px-2.5 py-1.5 text-[11px] font-mono whitespace-nowrap shrink-0 ${
+                authStatus.authenticated
+                  ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+                  : 'border-slate-700 bg-slate-900 text-slate-400 hover:text-slate-200'
+              }`}
+              title="حالة جلسة المسؤول"
+            >
+              <ShieldCheck className="w-3.5 h-3.5" />
+              <span>{authStatus.authenticated ? 'ADMIN' : 'SESSION'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => navigateTo('export')}
+              className="rounded-md bg-amber-500 px-3 sm:px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-amber-400 transition-colors whitespace-nowrap shrink-0"
             >
               تصدير ZIP
             </button>
           </div>
         </header>
 
-        <main className="flex-1 p-6 lg:p-8 max-w-7xl w-full mx-auto">
+        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto min-w-0">
           {activeSection === 'dashboard' && (
             <DashboardView
               project={activeProject}
               audit={audit}
               jobs={jobs}
               geminiConfigured={geminiConfigured}
-              onNavigate={setActiveSection}
+              onNavigate={navigateTo}
             />
           )}
 
@@ -321,6 +411,7 @@ export function App() {
             <ImageStudioView
               project={activeProject}
               activeEpisode={activeEpisode}
+              adminToken={adminToken}
               onRefreshProject={handleRefreshProject}
             />
           )}
@@ -329,6 +420,7 @@ export function App() {
             <AnimationStudioView
               project={activeProject}
               activeEpisode={activeEpisode}
+              adminToken={adminToken}
               onRefreshProject={handleRefreshProject}
             />
           )}
@@ -337,6 +429,7 @@ export function App() {
             <VoiceStudioView
               project={activeProject}
               activeEpisode={activeEpisode}
+              adminToken={adminToken}
               onSaveProject={handleSaveProject}
               onRefreshProject={handleRefreshProject}
             />
@@ -350,6 +443,17 @@ export function App() {
             <EditingStudioView
               project={activeProject}
               activeEpisode={activeEpisode}
+              adminToken={adminToken}
+              onRefreshProject={handleRefreshProject}
+            />
+          )}
+
+          {activeSection === 'subtitles' && activeEpisode && (
+            <SubtitlesAndDubbingView
+              project={activeProject}
+              activeEpisode={activeEpisode}
+              adminToken={adminToken}
+              onSaveProject={handleSaveProject}
               onRefreshProject={handleRefreshProject}
             />
           )}
@@ -358,31 +462,46 @@ export function App() {
             <QualityControlView
               project={activeProject}
               activeEpisode={activeEpisode}
+              adminToken={adminToken}
               onSaveProject={handleSaveProject}
               onRefreshProject={handleRefreshProject}
             />
           )}
 
           {activeSection === 'export' && activeEpisode && (
-            <ExportCenterView project={activeProject} activeEpisode={activeEpisode} />
+            <ExportCenterView
+              project={activeProject}
+              activeEpisode={activeEpisode}
+              adminToken={adminToken}
+            />
           )}
 
           {activeSection === 'library' && (
             <ProjectLibraryAndCoreView
               projects={projects}
+              activeProject={activeProject}
               activeProjectId={activeProject.id}
+              adminToken={adminToken}
               onSelectProject={(id) => {
                 setActiveProjectId(id);
-                setActiveSection('dashboard');
+                navigateTo('dashboard');
               }}
               onDeleteProject={handleDeleteProject}
+              onRefreshProject={handleRefreshProject}
+              onReloadAll={() => loadAll()}
             />
           )}
 
           {activeSection === 'ai-providers' && (
             <ProvidersManagementView
               activeProject={activeProject}
-              onChanged={loadAll}
+              adminToken={adminToken}
+              authStatus={authStatus}
+              onSetAdminToken={async (nextToken) => {
+                setAdminToken(nextToken);
+                await loadAll(nextToken);
+              }}
+              onChanged={() => loadAll()}
               onRefreshProject={handleRefreshProject}
             />
           )}

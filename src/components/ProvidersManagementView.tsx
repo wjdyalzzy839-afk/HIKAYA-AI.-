@@ -1,30 +1,43 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   Activity,
+  AlertTriangle,
   CheckCircle2,
   Cpu,
+  DollarSign,
   Download,
   KeyRound,
+  Lock,
+  LogOut,
   Play,
   RefreshCw,
   RotateCcw,
   Save,
   ShieldAlert,
+  ShieldCheck,
   Trash2,
 } from 'lucide-react';
+import type { StudioAuthStatus } from '../App.tsx';
 import type {
   AnimeProject,
   FailoverPrioritySettings,
+  LocalModelInferenceResult,
+  LocalModelStatus,
   ManagedProviderId,
   ManagedProviderSummary,
   OptimizationPriorityMode,
   PausedTaskRecord,
   PipelineRunState,
   ProviderAuditLogEntry,
+  SecurityAuditEvent,
+  UsageSummaryReport,
 } from '../studio/types.ts';
 
 interface ProvidersManagementViewProps {
   activeProject: AnimeProject;
+  adminToken: string | null;
+  authStatus: StudioAuthStatus;
+  onSetAdminToken: (token: string | null) => Promise<void>;
   onChanged?: () => Promise<void>;
   onRefreshProject?: (updated: AnimeProject) => void;
 }
@@ -46,6 +59,9 @@ const ERROR_CATEGORY_LABELS: Record<string, string> = {
 
 export const ProvidersManagementView: React.FC<ProvidersManagementViewProps> = ({
   activeProject,
+  adminToken,
+  authStatus,
+  onSetAdminToken,
   onChanged,
   onRefreshProject,
 }) => {
@@ -60,6 +76,38 @@ export const ProvidersManagementView: React.FC<ProvidersManagementViewProps> = (
   const [auditLogs, setAuditLogs] = useState<ProviderAuditLogEntry[]>([]);
   const [pausedTasks, setPausedTasks] = useState<PausedTaskRecord[]>([]);
   const [pipelineRuns, setPipelineRuns] = useState<PipelineRunState[]>([]);
+  const [usageSummary, setUsageSummary] = useState<UsageSummaryReport | null>(null);
+  const [securityEvents, setSecurityEvents] = useState<SecurityAuditEvent[]>([]);
+  const [localModelStatus, setLocalModelStatus] = useState<LocalModelStatus | null>(null);
+  const [localPrompt, setLocalPrompt] = useState('ما هو موقع اليمن أو مملكة سبأ؟');
+  const [localInference, setLocalInference] = useState<LocalModelInferenceResult | null>(null);
+  const [approveTrain, setApproveTrain] = useState(false);
+  const [trainEpochs, setTrainEpochs] = useState(2);
+  const [trainPlanMsg, setTrainPlanMsg] = useState<string | null>(null);
+
+  const [passcodeDraft, setPasscodeDraft] = useState('');
+  const [workspaceDraft, setWorkspaceDraft] = useState('default');
+  const [authBusy, setAuthBusy] = useState(false);
+
+  const [maxUsdDraft, setMaxUsdDraft] = useState<number>(
+    activeProject.budgetConfig?.maxEstimatedUsd ?? 5,
+  );
+  const [warnRatioDraft, setWarnRatioDraft] = useState<number>(
+    activeProject.budgetConfig?.warnAtRatio ?? 0.8,
+  );
+  const [blockOnBudgetDraft, setBlockOnBudgetDraft] = useState<boolean>(
+    Boolean(activeProject.budgetConfig?.blockWhenExceeded),
+  );
+  const [budgetStatus, setBudgetStatus] = useState<{
+    spentUsd: number;
+    maxUsd: number;
+    ratio: number;
+    warning: boolean;
+    exceeded: boolean;
+    blocked: boolean;
+  } | null>(null);
+
+  const [expandedErrors, setExpandedErrors] = useState<Record<string, boolean>>({});
   const [keyDrafts, setKeyDrafts] = useState<Record<ManagedProviderId, string>>({
     gemini: '',
     openai: '',
@@ -70,21 +118,113 @@ export const ProvidersManagementView: React.FC<ProvidersManagementViewProps> = (
   const [busyProvider, setBusyProvider] = useState<string | null>(null);
   const [busyPriority, setBusyPriority] = useState(false);
   const [busyPipeline, setBusyPipeline] = useState(false);
+  const [busyExtra, setBusyExtra] = useState<string | null>(null);
   const [banner, setBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
+  const getHeaders = useCallback(
+    (json = true): Record<string, string> => {
+      const headers: Record<string, string> = {};
+      if (json) headers['Content-Type'] = 'application/json';
+      if (adminToken) headers.Authorization = `Bearer ${adminToken}`;
+      return headers;
+    },
+    [adminToken],
+  );
+
+  useEffect(() => {
+    setMaxUsdDraft(activeProject.budgetConfig?.maxEstimatedUsd ?? 5);
+    setWarnRatioDraft(activeProject.budgetConfig?.warnAtRatio ?? 0.8);
+    setBlockOnBudgetDraft(Boolean(activeProject.budgetConfig?.blockWhenExceeded));
+  }, [activeProject.id, activeProject.budgetConfig]);
+
   const loadManagementState = useCallback(async () => {
-    const res = await fetch('/api/providers/management');
-    const data = await res.json();
+    const authHeaders = getHeaders(false);
+    const [mgmtRes, usageRes, modelRes] = await Promise.all([
+      fetch('/api/providers/management'),
+      fetch('/api/usage/summary', { headers: authHeaders }),
+      fetch('/api/model/status'),
+    ]);
+    const data = await mgmtRes.json();
     setProviders(data.providers ?? []);
     if (data.priority) setPriority(data.priority);
     setAuditLogs(data.auditLogs ?? []);
     setPausedTasks(data.pausedTasks ?? []);
     setPipelineRuns(data.pipelineRuns ?? []);
-  }, []);
+
+    if (usageRes.ok) {
+      const uData = await usageRes.json();
+      setUsageSummary(uData);
+      if (uData.projectBudgets?.[activeProject.id]) {
+        setBudgetStatus(uData.projectBudgets[activeProject.id]);
+      }
+    }
+    if (modelRes.ok) {
+      setLocalModelStatus(await modelRes.json());
+    }
+
+    if (adminToken) {
+      const secRes = await fetch('/api/audit/security?limit=40', { headers: authHeaders });
+      if (secRes.ok) {
+        const secData = await secRes.json();
+        setSecurityEvents(secData.events ?? []);
+      }
+    } else {
+      setSecurityEvents([]);
+    }
+  }, [activeProject.id, adminToken, getHeaders]);
 
   useEffect(() => {
     void loadManagementState();
   }, [loadManagementState]);
+
+  const handleAuthSubmit = async (mode: 'claim' | 'login') => {
+    if (!passcodeDraft.trim()) {
+      setBanner({ type: 'err', text: 'يرجى إدخال كلمة مرور المسؤول (6 أحرف على الأقل).' });
+      return;
+    }
+    setAuthBusy(true);
+    setBanner(null);
+    try {
+      const res = await fetch(mode === 'claim' ? '/api/auth/claim' : '/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          passcode: passcodeDraft,
+          workspaceId: workspaceDraft.trim() || 'default',
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'تعذر توثيق جلسة المسؤول.');
+      setPasscodeDraft('');
+      await onSetAdminToken(data.token ?? null);
+      setBanner({
+        type: 'ok',
+        text:
+          mode === 'claim'
+            ? 'تم إعداد كلمة مرور المسؤول وفتح جلسة الإدارة الآمنة (في الذاكرة فقط).'
+            : 'تم تسجيل دخول المسؤول بنجاح.',
+      });
+    } catch (err: any) {
+      setBanner({ type: 'err', text: err?.message || 'فشل توثيق جلسة المسؤول.' });
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleLogout = async () => {
+    setAuthBusy(true);
+    setBanner(null);
+    try {
+      await fetch('/api/auth/logout', {
+        method: 'POST',
+        headers: getHeaders(false),
+      });
+      await onSetAdminToken(null);
+      setBanner({ type: 'ok', text: 'تم إنهاء جلسة المسؤول ومسح رمز الجلسة من الذاكرة.' });
+    } finally {
+      setAuthBusy(false);
+    }
+  };
 
   const handleSaveKey = async (providerId: ManagedProviderId) => {
     const val = keyDrafts[providerId].trim();
@@ -97,15 +237,19 @@ export const ProvidersManagementView: React.FC<ProvidersManagementViewProps> = (
     try {
       const res = await fetch(`/api/providers/management/${providerId}/key`, {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getHeaders(true),
         body: JSON.stringify({ apiKey: val }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'تعذر حفظ المفتاح.');
       setKeyDrafts((prev) => ({ ...prev, [providerId]: '' }));
+      const sourceLabel =
+        data.provider?.keySource === 'memory_ephemeral'
+          ? 'في الذاكرة المؤقتة للجلسة فقط (HIKAYA_VAULT_KEY غير مضبوط)'
+          : 'مشفراً في خزينة الخادم (AES-256-GCM)';
       setBanner({
         type: 'ok',
-        text: `تم تشفير وحفظ مفتاح ${SECTION_TITLES[providerId]} على الخادم بنجاح (يُعرض مُقنّعاً فقط).`,
+        text: `تم حفظ مفتاح ${SECTION_TITLES[providerId]} ${sourceLabel} (يُعرض مُقنّعاً فقط).`,
       });
       await loadManagementState();
       if (onChanged) await onChanged();
@@ -122,12 +266,14 @@ export const ProvidersManagementView: React.FC<ProvidersManagementViewProps> = (
     try {
       const res = await fetch(`/api/providers/management/${providerId}/key`, {
         method: 'DELETE',
+        headers: getHeaders(false),
       });
-      if (!res.ok) throw new Error('تعذر حذف المفتاح.');
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'تعذر حذف المفتاح.');
       setKeyDrafts((prev) => ({ ...prev, [providerId]: '' }));
       setBanner({
         type: 'ok',
-        text: `تم حذف المفتاح المحفوظ لـ ${SECTION_TITLES[providerId]} من الخزينة المشفرة.`,
+        text: `تم حذف المفتاح المحفوظ لـ ${SECTION_TITLES[providerId]} من الخزينة/الذاكرة.`,
       });
       await loadManagementState();
       if (onChanged) await onChanged();
@@ -147,10 +293,11 @@ export const ProvidersManagementView: React.FC<ProvidersManagementViewProps> = (
     try {
       const res = await fetch(`/api/providers/management/${providerId}`, {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getHeaders(true),
         body: JSON.stringify(updates),
       });
-      if (!res.ok) throw new Error('تعذر تحديث إعدادات المزود.');
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'تعذر تحديث إعدادات المزود.');
       await loadManagementState();
       if (onChanged) await onChanged();
     } catch (err: any) {
@@ -166,8 +313,10 @@ export const ProvidersManagementView: React.FC<ProvidersManagementViewProps> = (
     try {
       const res = await fetch(`/api/providers/management/${providerId}/test`, {
         method: 'POST',
+        headers: getHeaders(false),
       });
       const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'يلزم توثيق جلسة المسؤول لاختبار الاتصال.');
       const test = data.testResult;
       if (test?.ok) {
         setBanner({
@@ -182,6 +331,8 @@ export const ProvidersManagementView: React.FC<ProvidersManagementViewProps> = (
       }
       await loadManagementState();
       if (onChanged) await onChanged();
+    } catch (err: any) {
+      setBanner({ type: 'err', text: err?.message || 'فشل اختبار الاتصال.' });
     } finally {
       setBusyProvider(null);
     }
@@ -193,15 +344,80 @@ export const ProvidersManagementView: React.FC<ProvidersManagementViewProps> = (
     try {
       const res = await fetch('/api/providers/priority', {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getHeaders(true),
         body: JSON.stringify(priority),
       });
       const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'يلزم توثيق جلسة المسؤول لتحديث الأولوية.');
       if (data.priority) setPriority(data.priority);
       setBanner({ type: 'ok', text: 'تم حفظ إعدادات الأولوية والتحويل التلقائي (Failover).' });
       await loadManagementState();
+    } catch (err: any) {
+      setBanner({ type: 'err', text: err?.message || 'فشل حفظ إعدادات الأولوية.' });
     } finally {
       setBusyPriority(false);
+    }
+  };
+
+  const handleSaveBudget = async () => {
+    setBusyExtra('budget');
+    setBanner(null);
+    try {
+      const res = await fetch(`/api/studio/projects/${activeProject.id}/budget`, {
+        method: 'PUT',
+        headers: getHeaders(true),
+        body: JSON.stringify({
+          maxEstimatedUsd: maxUsdDraft,
+          warnAtRatio: warnRatioDraft,
+          blockWhenExceeded: blockOnBudgetDraft,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'تعذر تحديث سقف الميزانية.');
+      if (data.project && onRefreshProject) onRefreshProject(data.project);
+      if (data.budgetStatus) setBudgetStatus(data.budgetStatus);
+      setBanner({ type: 'ok', text: 'تم حفظ سقف الميزانية التقديرية للمشروع بنجاح.' });
+      await loadManagementState();
+    } catch (err: any) {
+      setBanner({ type: 'err', text: err?.message || 'فشل حفظ الميزانية.' });
+    } finally {
+      setBusyExtra(null);
+    }
+  };
+
+  const handleLocalModelInfer = async () => {
+    if (!localPrompt.trim()) return;
+    setBusyExtra('model-infer');
+    setBanner(null);
+    try {
+      const res = await fetch('/api/model/infer', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ prompt: localPrompt }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'فشل الاستدلال المحلي.');
+      setLocalInference(data);
+    } catch (err: any) {
+      setBanner({ type: 'err', text: err?.message || 'تعذر تشغيل الاستدلال المحلي.' });
+    } finally {
+      setBusyExtra(null);
+    }
+  };
+
+  const handleLocalModelTrainPreflight = async () => {
+    setBusyExtra('model-train');
+    setTrainPlanMsg(null);
+    try {
+      const res = await fetch('/api/model/train', {
+        method: 'POST',
+        headers: getHeaders(true),
+        body: JSON.stringify({ approved: approveTrain, epochs: trainEpochs }),
+      });
+      const data = await res.json();
+      setTrainPlanMsg(`${data.message || data.error} — الأمر: ${data.commandPreview || ''}`);
+    } finally {
+      setBusyExtra(null);
     }
   };
 
@@ -211,7 +427,7 @@ export const ProvidersManagementView: React.FC<ProvidersManagementViewProps> = (
     try {
       const res = await fetch(`/api/studio/projects/${activeProject.id}/pipeline/run`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getHeaders(true),
         body: JSON.stringify({
           episodeId: activeProject.episodes[0]?.id,
           generateAiImages,
@@ -221,6 +437,7 @@ export const ProvidersManagementView: React.FC<ProvidersManagementViewProps> = (
         }),
       });
       const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'تعذر تشغيل خط الإنتاج.');
       if (data.project && onRefreshProject) onRefreshProject(data.project);
       if (data.run?.status === 'completed') {
         setBanner({ type: 'ok', text: 'اكتمل خط إنتاج الأنمي الموحد (15 مرحلة) مع تصيير الفيديو MP4 بنجاح.' });
@@ -231,6 +448,8 @@ export const ProvidersManagementView: React.FC<ProvidersManagementViewProps> = (
         });
       }
       await loadManagementState();
+    } catch (err: any) {
+      setBanner({ type: 'err', text: err?.message || 'تعذر تشغيل خط الإنتاج.' });
     } finally {
       setBusyPipeline(false);
     }
@@ -242,7 +461,7 @@ export const ProvidersManagementView: React.FC<ProvidersManagementViewProps> = (
     try {
       const res = await fetch(`/api/studio/pipeline/${runId}/resume`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getHeaders(true),
         body: JSON.stringify({
           generateAiImages,
           generateVoiceAudio,
@@ -251,6 +470,7 @@ export const ProvidersManagementView: React.FC<ProvidersManagementViewProps> = (
         }),
       });
       const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'تعذر استئناف خط الإنتاج.');
       if (data.project && onRefreshProject) onRefreshProject(data.project);
       if (data.run?.status === 'completed') {
         setBanner({ type: 'ok', text: 'تم استئناف خط الإنتاج وإكماله من المرحلة المتوقفة.' });
@@ -261,6 +481,8 @@ export const ProvidersManagementView: React.FC<ProvidersManagementViewProps> = (
         });
       }
       await loadManagementState();
+    } catch (err: any) {
+      setBanner({ type: 'err', text: err?.message || 'تعذر استئناف خط الإنتاج.' });
     } finally {
       setBusyPipeline(false);
     }
@@ -272,7 +494,7 @@ export const ProvidersManagementView: React.FC<ProvidersManagementViewProps> = (
     try {
       const res = await fetch(`/api/studio/pipeline/${runId}/retry-stage`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getHeaders(true),
         body: JSON.stringify({
           stageIndex,
           generateAiImages,
@@ -282,6 +504,7 @@ export const ProvidersManagementView: React.FC<ProvidersManagementViewProps> = (
         }),
       });
       const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'تعذر إعادة المرحلة.');
       if (data.project && onRefreshProject) onRefreshProject(data.project);
       if (data.run?.status === 'completed') {
         setBanner({ type: 'ok', text: `تمت إعادة تنفيذ المرحلة ${stageIndex + 1} وإكمال خط الإنتاج.` });
@@ -292,6 +515,8 @@ export const ProvidersManagementView: React.FC<ProvidersManagementViewProps> = (
         });
       }
       await loadManagementState();
+    } catch (err: any) {
+      setBanner({ type: 'err', text: err?.message || 'تعذر إعادة المرحلة.' });
     } finally {
       setBusyPipeline(false);
     }
@@ -301,7 +526,10 @@ export const ProvidersManagementView: React.FC<ProvidersManagementViewProps> = (
     setBusyProvider(`resume-${taskId}`);
     setBanner(null);
     try {
-      const res = await fetch(`/api/ai/paused/${taskId}/resume`, { method: 'POST' });
+      const res = await fetch(`/api/ai/paused/${taskId}/resume`, {
+        method: 'POST',
+        headers: getHeaders(false),
+      });
       const data = await res.json();
       if (res.ok) {
         setBanner({
@@ -311,7 +539,7 @@ export const ProvidersManagementView: React.FC<ProvidersManagementViewProps> = (
       } else {
         setBanner({
           type: 'err',
-          text: data.result?.pausedTask?.pauseReason || 'تعذر الاستئناف حالياً.',
+          text: data.result?.pausedTask?.pauseReason || data.error || 'تعذر الاستئناف حالياً.',
         });
       }
       await loadManagementState();
@@ -339,6 +567,81 @@ export const ProvidersManagementView: React.FC<ProvidersManagementViewProps> = (
           <span>تحديث الحالة</span>
         </button>
       </div>
+
+      {/* Inline Admin Session Auth Panel (Bearer Token in React Memory Only) */}
+      <section className="rounded-lg border border-slate-800 bg-[#0B101B] p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <ShieldCheck
+              className={`w-5 h-5 ${authStatus.authenticated ? 'text-emerald-400' : 'text-amber-400'}`}
+            />
+            <div>
+              <h3 className="text-sm font-semibold text-slate-100">
+                جلسة المسؤول والأمان (Admin Session Auth)
+              </h3>
+              <p className="text-xs text-slate-400">
+                {authStatus.authenticated
+                  ? `جلسة موثقة (${authStatus.role || 'admin'} · مساحة العمل: ${authStatus.workspaceId || 'default'}) — الرمز محفوظ في ذاكرة React فقط.`
+                  : authStatus.isAdminConfigured
+                    ? 'سجّل الدخول بكلمة مرور المسؤول لتفعيل حفظ المفاتيح واستعادة النسخ الاحتياطية.'
+                    : 'التشغيل الأول: أنشئ كلمة مرور المسؤول لحماية مفاتيح المزودين والنسخ المشفرة.'}
+              </p>
+            </div>
+          </div>
+
+          {authStatus.authenticated && (
+            <button
+              type="button"
+              disabled={authBusy}
+              onClick={() => void handleLogout()}
+              className="inline-flex items-center gap-1.5 rounded border border-rose-500/40 bg-rose-500/10 px-3 py-1.5 text-xs text-rose-300 hover:bg-rose-500/20 whitespace-nowrap shrink-0"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span>تسجيل الخروج</span>
+            </button>
+          )}
+        </div>
+
+        {!authStatus.authenticated && (
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <input
+              type="password"
+              value={passcodeDraft}
+              onChange={(e) => setPasscodeDraft(e.target.value)}
+              placeholder={
+                authStatus.isAdminConfigured
+                  ? 'أدخل كلمة مرور المسؤول...'
+                  : 'أنشئ كلمة مرور المسؤول (8+ أحرف)...'
+              }
+              className="flex-1 min-w-[200px] rounded border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+            />
+            <input
+              type="text"
+              value={workspaceDraft}
+              onChange={(e) => setWorkspaceDraft(e.target.value)}
+              placeholder="Workspace ID (default)"
+              className="w-40 rounded border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-slate-200"
+            />
+            <button
+              type="button"
+              disabled={authBusy}
+              onClick={() =>
+                void handleAuthSubmit(authStatus.isAdminConfigured ? 'login' : 'claim')
+              }
+              className="inline-flex items-center gap-1.5 rounded bg-amber-500 px-4 py-2 font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-50 whitespace-nowrap shrink-0"
+            >
+              <Lock className="w-3.5 h-3.5" />
+              <span>
+                {authBusy
+                  ? 'جاري التحقق...'
+                  : authStatus.isAdminConfigured
+                    ? 'تسجيل دخول المسؤول'
+                    : 'اعتماد كلمة مرور المسؤول'}
+              </span>
+            </button>
+          </div>
+        )}
+      </section>
 
       {banner && (
         <div
@@ -379,6 +682,13 @@ export const ProvidersManagementView: React.FC<ProvidersManagementViewProps> = (
                   </span>
                 </label>
               </div>
+
+              {p.ephemeralWarning && (
+                <div className="rounded border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200 flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                  <span>{p.ephemeralWarning}</span>
+                </div>
+              )}
 
               {/* Masked key status */}
               <div className="rounded border border-slate-800 bg-slate-950 p-3 text-xs font-mono space-y-1">
@@ -466,10 +776,29 @@ export const ProvidersManagementView: React.FC<ProvidersManagementViewProps> = (
               </div>
 
               {p.lastErrorMessage && (
-                <div className="rounded border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-200">
-                  {p.lastErrorMessage}
+                <div className="rounded border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-200 space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span>
+                      [{ERROR_CATEGORY_LABELS[p.lastErrorCategory || 'unknown']}]
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setExpandedErrors((prev) => ({ ...prev, [p.id]: !prev[p.id] }))
+                      }
+                      className="text-rose-300 underline"
+                    >
+                      {expandedErrors[p.id] ? 'إخفاء التفاصيل' : 'عرض التفاصيل'}
+                    </button>
+                  </div>
+                  {expandedErrors[p.id] ? (
+                    <div className="font-mono break-words">{p.lastErrorMessage}</div>
+                  ) : (
+                    <div className="truncate">{p.lastErrorMessage}</div>
+                  )}
                 </div>
               )}
+
               {p.quotaInfo && (
                 <div className="rounded border border-sky-500/30 bg-sky-500/10 px-3 py-2 text-[11px] font-mono text-sky-200 space-y-0.5">
                   {p.quotaInfo.requestsRemaining !== undefined && (
@@ -498,7 +827,7 @@ export const ProvidersManagementView: React.FC<ProvidersManagementViewProps> = (
                 <span>{busyProvider === `test-${p.id}` ? 'جاري الاختبار...' : 'اختبار الاتصال'}</span>
               </button>
 
-              {p.keySource === 'vault' && (
+              {(p.keySource === 'vault' || p.keySource === 'memory_ephemeral') && (
                 <button
                   type="button"
                   disabled={busyProvider === p.id}
@@ -608,6 +937,116 @@ export const ProvidersManagementView: React.FC<ProvidersManagementViewProps> = (
         </div>
       </section>
 
+      {/* Usage Estimates & Per-Project Budget Controls */}
+      <section className="rounded-lg border border-slate-800 bg-[#0B101B] p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="font-semibold text-emerald-400 flex items-center gap-2">
+            <DollarSign className="w-4 h-4" />
+            <span>تقديرات الاستخدام والميزانية لكل مشروع (Usage & Budget Guard)</span>
+          </h3>
+          <span className="text-[11px] font-mono text-amber-300">
+            تقديرات استرشادية وليست فاتورة رسمية
+          </span>
+        </div>
+
+        {usageSummary && (
+          <div className="space-y-3">
+            <div className="rounded border border-slate-800 bg-slate-950 px-3 py-2 text-xs text-slate-400">
+              {usageSummary.disclaimer}
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 text-xs font-mono">
+              <div className="rounded border border-slate-800 bg-slate-950 p-3">
+                <div className="text-slate-500">Gemini Requests</div>
+                <div className="text-slate-100 text-base mt-1">{usageSummary.totals.geminiRequests}</div>
+              </div>
+              <div className="rounded border border-slate-800 bg-slate-950 p-3">
+                <div className="text-slate-500">OpenAI Requests</div>
+                <div className="text-slate-100 text-base mt-1">{usageSummary.totals.openaiRequests}</div>
+              </div>
+              <div className="rounded border border-slate-800 bg-slate-950 p-3">
+                <div className="text-slate-500">Images</div>
+                <div className="text-slate-100 text-base mt-1">{usageSummary.totals.imagesGenerated}</div>
+              </div>
+              <div className="rounded border border-slate-800 bg-slate-950 p-3">
+                <div className="text-slate-500">Voice TTS</div>
+                <div className="text-slate-100 text-base mt-1">{usageSummary.totals.voiceRequests}</div>
+              </div>
+              <div className="rounded border border-slate-800 bg-slate-950 p-3">
+                <div className="text-slate-500">Est. Total USD</div>
+                <div className="text-amber-400 text-base mt-1">${usageSummary.totals.estimatedUsd}</div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        <div className="rounded border border-slate-800 bg-slate-950 p-4 space-y-3 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-semibold text-slate-200">
+              ميزانية المشروع النشط: {activeProject.title}
+            </span>
+            {budgetStatus && (
+              <span
+                className={`font-mono ${
+                  budgetStatus.blocked
+                    ? 'text-rose-400'
+                    : budgetStatus.warning
+                      ? 'text-amber-400'
+                      : 'text-emerald-400'
+                }`}
+              >
+                ${budgetStatus.spentUsd} / ${budgetStatus.maxUsd} ({Math.round(budgetStatus.ratio * 100)}%)
+              </span>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
+            <div>
+              <label className="block text-slate-400 mb-1">الحد الأقصى التقديري (USD)</label>
+              <input
+                type="number"
+                min={0.05}
+                step={0.5}
+                value={maxUsdDraft}
+                onChange={(e) => setMaxUsdDraft(Number(e.target.value))}
+                className="w-full rounded border border-slate-700 bg-[#0B101B] px-3 py-1.5 font-mono text-slate-100"
+              />
+            </div>
+            <div>
+              <label className="block text-slate-400 mb-1">نسبة التحذير (0.1 - 0.99)</label>
+              <input
+                type="number"
+                min={0.1}
+                max={0.99}
+                step={0.05}
+                value={warnRatioDraft}
+                onChange={(e) => setWarnRatioDraft(Number(e.target.value))}
+                className="w-full rounded border border-slate-700 bg-[#0B101B] px-3 py-1.5 font-mono text-slate-100"
+              />
+            </div>
+            <label className="inline-flex items-center gap-2 text-slate-200 py-1.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={blockOnBudgetDraft}
+                onChange={(e) => setBlockOnBudgetDraft(e.target.checked)}
+              />
+              <span>إيقاف التنفيذ المدفوع عند تجاوز الميزانية</span>
+            </label>
+          </div>
+
+          <div className="flex justify-end">
+            <button
+              type="button"
+              disabled={busyExtra === 'budget'}
+              onClick={() => void handleSaveBudget()}
+              className="inline-flex items-center gap-1.5 rounded bg-emerald-500 px-3.5 py-1.5 font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
+            >
+              <Save className="w-3.5 h-3.5" />
+              <span>{busyExtra === 'budget' ? 'جاري الحفظ...' : 'حفظ ميزانية المشروع'}</span>
+            </button>
+          </div>
+        </div>
+      </section>
+
       {/* Resumable 15-Stage End-to-End Anime Production Pipeline */}
       <section className="rounded-lg border border-slate-800 bg-[#0B101B] p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -704,7 +1143,6 @@ export const ProvidersManagementView: React.FC<ProvidersManagementViewProps> = (
                   </div>
                 </div>
 
-                {/* Progress bar */}
                 <div className="h-1.5 w-full rounded-full bg-slate-800 overflow-hidden">
                   <div
                     className="h-full bg-sky-500 transition-all"
@@ -800,7 +1238,125 @@ export const ProvidersManagementView: React.FC<ProvidersManagementViewProps> = (
         )}
       </section>
 
-      {/* Paused Tasks & Execution Audit Log */}
+      {/* Local Original HIKAYA PyTorch Model Bridge */}
+      <section className="rounded-lg border border-slate-800 bg-[#0B101B] p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="font-semibold text-sky-400">
+              جسر النموذج المحلي الأصلي (hikaya_model.pt + PyTorch Bridge)
+            </h3>
+            <p className="text-xs text-slate-400 mt-0.5">
+              يقرأ حالة الأوزان الأصلية للمستودع دون تعديلها؛ إعادة التدريب محمية وتتطلب موافقة صريحة وتوفر PyTorch.
+            </p>
+          </div>
+          {localModelStatus && (
+            <span className="text-xs font-mono text-emerald-400">
+              {localModelStatus.weightsProtected ? 'WEIGHTS PROTECTED' : ''} ·{' '}
+              {localModelStatus.torchAvailable ? 'PyTorch Ready' : 'Fallback Retrieval/Tokenizer'}
+            </span>
+          )}
+        </div>
+
+        {localModelStatus && (
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs font-mono">
+            <div className="rounded border border-slate-800 bg-slate-950 p-3">
+              <div className="text-slate-500">hikaya_model.pt</div>
+              <div className="text-slate-100 mt-1">
+                {localModelStatus.modelFileExists
+                  ? `${Math.round(localModelStatus.modelSizeBytes / 1024)} KB`
+                  : 'MISSING'}
+              </div>
+            </div>
+            <div className="rounded border border-slate-800 bg-slate-950 p-3">
+              <div className="text-slate-500">Tokenizer Vocab</div>
+              <div className="text-slate-100 mt-1">{localModelStatus.vocabSize} tokens</div>
+            </div>
+            <div className="rounded border border-slate-800 bg-slate-950 p-3">
+              <div className="text-slate-500">Python / Torch</div>
+              <div className="text-slate-100 mt-1">
+                {localModelStatus.pythonAvailable ? localModelStatus.pythonVersion : 'No Python'} ·{' '}
+                {localModelStatus.torchAvailable ? localModelStatus.torchVersion : 'No Torch'}
+              </div>
+            </div>
+            <div className="rounded border border-slate-800 bg-slate-950 p-3">
+              <div className="text-slate-500">SHA-256</div>
+              <div className="text-slate-300 mt-1 truncate">
+                {localModelStatus.modelSha256?.slice(0, 14) ?? '-'}
+              </div>
+            </div>
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs">
+          <div className="rounded border border-slate-800 bg-slate-950 p-4 space-y-3">
+            <div className="font-semibold text-slate-200">اختبار الاستدلال المحلي (Read-only Inference)</div>
+            <div className="flex gap-2">
+              <input
+                type="text"
+                value={localPrompt}
+                onChange={(e) => setLocalPrompt(e.target.value)}
+                className="flex-1 rounded border border-slate-700 bg-[#0B101B] px-3 py-1.5 text-slate-100"
+              />
+              <button
+                type="button"
+                disabled={busyExtra === 'model-infer'}
+                onClick={() => void handleLocalModelInfer()}
+                className="rounded bg-sky-500 px-3 py-1.5 font-semibold text-slate-950 hover:bg-sky-400"
+              >
+                تشغيل
+              </button>
+            </div>
+            {localInference && (
+              <div className="rounded border border-slate-800 bg-[#0B101B] p-3 space-y-1">
+                <div className="font-mono text-sky-400">{localInference.mode}</div>
+                <div className="text-slate-200">{localInference.outputText}</div>
+                {localInference.warning && (
+                  <div className="text-amber-300 text-[11px]">{localInference.warning}</div>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div className="rounded border border-slate-800 bg-slate-950 p-4 space-y-3">
+            <div className="font-semibold text-slate-200">
+              خطة إعادة التدريب المحمية (Approval-Gated Training Preflight)
+            </div>
+            <div className="flex flex-wrap items-center gap-3">
+              <label className="inline-flex items-center gap-2 cursor-pointer text-slate-300">
+                <input
+                  type="checkbox"
+                  checked={approveTrain}
+                  onChange={(e) => setApproveTrain(e.target.checked)}
+                />
+                <span>أوافق صراحةً على خطة تدريب الأوزان</span>
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={20}
+                value={trainEpochs}
+                onChange={(e) => setTrainEpochs(Number(e.target.value))}
+                className="w-20 rounded border border-slate-700 bg-[#0B101B] px-2 py-1 font-mono text-slate-100"
+              />
+              <button
+                type="button"
+                disabled={busyExtra === 'model-train'}
+                onClick={() => void handleLocalModelTrainPreflight()}
+                className="rounded border border-amber-500/40 bg-amber-500/15 px-3 py-1.5 font-semibold text-amber-300 hover:bg-amber-500/25"
+              >
+                فحص جاهزية التدريب
+              </button>
+            </div>
+            {trainPlanMsg && (
+              <div className="rounded border border-slate-800 bg-[#0B101B] p-2.5 text-slate-300 font-mono text-[11px]">
+                {trainPlanMsg}
+              </div>
+            )}
+          </div>
+        </div>
+      </section>
+
+      {/* Paused Tasks, Provider Audit Log & Security Audit Log */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <section className="rounded-lg border border-slate-800 bg-[#0B101B] p-5 space-y-3">
           <h3 className="font-semibold text-amber-400 flex items-center gap-2">
@@ -861,6 +1417,48 @@ export const ProvidersManagementView: React.FC<ProvidersManagementViewProps> = (
           )}
         </section>
       </div>
+
+      {/* Security Audit Events (visible when admin authenticated) */}
+      <section className="rounded-lg border border-slate-800 bg-[#0B101B] p-5 space-y-3">
+        <h3 className="font-semibold text-amber-400 flex items-center gap-2">
+          <ShieldCheck className="w-4 h-4" />
+          <span>سجل الأمان والتدقيق (Security Audit Events)</span>
+        </h3>
+        {!adminToken ? (
+          <p className="text-xs text-slate-500">
+            يلزم تسجيل دخول المسؤول أعلاه لعرض سجل أحداث الأمان الحساسة.
+          </p>
+        ) : securityEvents.length === 0 ? (
+          <p className="text-xs text-slate-500">لا توجد أحداث أمان مسجلة بعد.</p>
+        ) : (
+          <div className="space-y-1.5 max-h-56 overflow-y-auto text-xs font-mono">
+            {securityEvents.map((ev) => (
+              <div
+                key={ev.id}
+                className="rounded border border-slate-800 bg-slate-950 px-3 py-2 flex flex-wrap items-center justify-between gap-2"
+              >
+                <div>
+                  <span
+                    className={
+                      ev.outcome === 'allowed'
+                        ? 'text-emerald-400'
+                        : ev.outcome === 'denied'
+                          ? 'text-rose-400'
+                          : 'text-amber-400'
+                    }
+                  >
+                    [{ev.outcome.toUpperCase()}]
+                  </span>{' '}
+                  <span className="text-sky-300">{ev.action}</span>{' '}
+                  <span className="text-slate-300">{ev.details}</span>
+                </div>
+                <span className="text-slate-500">{ev.timestamp}</span>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
     </div>
   );
 };
+

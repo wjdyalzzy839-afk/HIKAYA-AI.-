@@ -153,6 +153,18 @@ export async function executeResumableAnimePipeline(
         (gemini.enabled && gemini.configured) || (openai.enabled && openai.configured);
 
       if (options?.generateAiImages && anyImageProviderReady && shots.length > 0) {
+        const preBudget = vault.checkProjectBudget(project.id, project.budgetConfig);
+        if (preBudget.blocked) {
+          stageEntry.status = 'paused';
+          stageEntry.errorCategory = 'budget_exceeded';
+          stageEntry.error = `تجاوز المشروع الحد الأقصى للميزانية التقديرية ($${preBudget.spentUsd}/$${preBudget.maxUsd}) قبل توليد الصور.`;
+          run.status = 'paused';
+          run.pauseReason = stageEntry.error;
+          run.completionPercent = computeCompletionPercent(run.stages);
+          run.updatedAt = new Date().toISOString();
+          vault.savePipelineRun(run);
+          return run;
+        }
         let generatedCount = 0;
         let lastProvider: 'gemini' | 'openai' = 'gemini';
         let lastModel = 'gemini-3.1-flash-lite-image';
@@ -232,6 +244,18 @@ export async function executeResumableAnimePipeline(
         (gemini.enabled && gemini.configured) || (openai.enabled && openai.configured);
 
       if (options?.generateVoiceAudio && anyTtsReady && dialogues.length > 0) {
+        const preBudget = vault.checkProjectBudget(project.id, project.budgetConfig);
+        if (preBudget.blocked) {
+          stageEntry.status = 'paused';
+          stageEntry.errorCategory = 'budget_exceeded';
+          stageEntry.error = `تجاوز المشروع الحد الأقصى للميزانية التقديرية ($${preBudget.spentUsd}/$${preBudget.maxUsd}) قبل التوليد الصوتي.`;
+          run.status = 'paused';
+          run.pauseReason = stageEntry.error;
+          run.completionPercent = computeCompletionPercent(run.stages);
+          run.updatedAt = new Date().toISOString();
+          vault.savePipelineRun(run);
+          return run;
+        }
         let voiced = 0;
         let usedProv: 'gemini' | 'openai' = 'gemini';
         let usedMod = 'gemini-3.8-flash-lite-tts';
@@ -432,12 +456,25 @@ export async function executeResumableAnimePipeline(
       continue;
     }
 
+    const storyContext = run.artifacts.storyBlueprint
+      ? `\nمخرج الذكاء القصصي: ${run.artifacts.storyBlueprint.slice(0, 320)}`
+      : '';
+    const charContext = run.artifacts.characterNotes
+      ? `\nملاحظات الشخصيات: ${run.artifacts.characterNotes.slice(0, 320)}`
+      : '';
+    const contContext = run.artifacts.continuitySummary
+      ? `\nفحص الاستمرارية: ${run.artifacts.continuitySummary.slice(0, 240)}`
+      : '';
+    const scriptContext = run.artifacts.screenplayNotes
+      ? `\nملاحظات السيناريو: ${run.artifacts.screenplayNotes.slice(0, 320)}`
+      : '';
+
     const stagePrompts: Record<string, string> = {
       story_intelligence: `حلل الفكرة التالية وحدد القيم الدرامية والصراع الأساسي: "${project.title}" — ${project.premise}`,
-      character_profiles: `راجع تناسق الشخصيات التالية وأعط ملاحظات ثبات الهوية البصرية: ${project.characters.map((c) => `${c.name} (${c.outfit})`).join('، ')}`,
-      screenplay: `لخّص التحسينات الحوارية المقترحة لمشاهد الحلقة الأولى من "${project.title}".`,
-      storyboard: `قدّم توجيهات زوايا الكاميرا والانتقالات لأول مشهدين في "${project.title}".`,
-      world_environment: `صف قواعد البيئة والإضاءة البصرية لعالم "${project.world.worldName}" في حقبة "${project.world.era}".`,
+      character_profiles: `راجع تناسق الشخصيات التالية وأعط ملاحظات ثبات الهوية البصرية: ${project.characters.map((c) => `${c.name} (${c.outfit})`).join('، ')}${storyContext}`,
+      screenplay: `لخّص التحسينات الحوارية المقترحة لمشاهد الحلقة الأولى من "${project.title}".${storyContext}${charContext}${contContext}`,
+      storyboard: `قدّم توجيهات زوايا الكاميرا والانتقالات لأول مشهدين في "${project.title}".${scriptContext}`,
+      world_environment: `صف قواعد البيئة والإضاءة البصرية لعالم "${project.world.worldName}" في حقبة "${project.world.era}".${storyContext}`,
     };
 
     const res = await runMultiProviderWithFailover(

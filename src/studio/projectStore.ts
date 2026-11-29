@@ -1,17 +1,50 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
-import { buildVerifiedBackupEnvelope } from './exportEngine.ts';
+import {
+  buildEncryptedBackupEnvelope,
+  buildVerifiedBackupEnvelope,
+  decryptAndVerifyBackupEnvelope,
+} from './exportEngine.ts';
 import { GENERATED_IMAGES_DIR } from './imageEngine.ts';
 import { generateVisemeTimeline } from './lipSyncEngine.ts';
+import { DEFAULT_WORKSPACE_ID, sanitizeWorkspaceId } from './securityMiddleware.ts';
 import type {
   AnimeProject,
+  EncryptedProjectBackupEnvelope,
   Phase1AuditReport,
   ProductionJob,
   ProjectBackupEnvelope,
   ProjectVersionSnapshot,
 } from './types.ts';
 import { GENERATED_VIDEOS_DIR } from './videoEngine.ts';
+
+const require = createRequire(import.meta.url);
+
+function openSqliteMetaDb(dbPath: string): any | null {
+  try {
+    const sqliteMod = require('node:sqlite');
+    if (sqliteMod?.DatabaseSync) {
+      fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+      const db = new sqliteMod.DatabaseSync(dbPath);
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS projects_index (
+          id TEXT PRIMARY KEY,
+          workspace_id TEXT NOT NULL,
+          title TEXT NOT NULL,
+          episodes_count INTEGER NOT NULL,
+          characters_count INTEGER NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+      `);
+      return db;
+    }
+  } catch {
+    // Fallback cleanly if node:sqlite is unavailable
+  }
+  return null;
+}
 
 function buildStarterProject(): AnimeProject {
   const now = '2026-11-28T12:00:00.000Z';
@@ -25,6 +58,7 @@ function buildStarterProject(): AnimeProject {
 
   return {
     id: 'proj-sheba-001',
+    ownerWorkspaceId: DEFAULT_WORKSPACE_ID,
     version: 'HIKAYA-STUDIO-GOOGLE-V5',
     title: 'عاصفة سبأ: خرائط الزمن',
     japaneseTitle: 'サバの嵐：時の地図',
@@ -75,6 +109,9 @@ function buildStarterProject(): AnimeProject {
         japaneseName: 'ザイド',
         role: 'protagonist',
         narrativeAge: '19 سنة',
+        speechDialect: 'فصحى تاريخية واضحة',
+        introducedInEpisode: 1,
+        introducedInScene: 1,
         appearance: 'شاب طويل القامة ذو بنية رياضية ووشاح صحراوي أزرق.',
         face: 'ملامح حادة وعينان تلمعان بالفضول العلمي.',
         eyeColor: 'أزرق كهربائي',
@@ -123,6 +160,9 @@ function buildStarterProject(): AnimeProject {
         japaneseName: 'レイラ',
         role: 'supporting',
         narrativeAge: '20 سنة',
+        speechDialect: 'أكاديمية رصينة',
+        introducedInEpisode: 1,
+        introducedInScene: 1,
         appearance: 'باحثة شابة ذات حضور هادئ ورداء أكاديمي داكن مزين بحواف ذهبية.',
         face: 'وجه بيضاوي ونظرة تحليلية دقيقة.',
         eyeColor: 'عسلي ذهبي',
@@ -369,11 +409,16 @@ function buildStarterProject(): AnimeProject {
 
 export class ProjectStore {
   private readonly filePath: string;
+  private readonly projectsRootDir: string;
+  private readonly metaDb: any | null;
   private projects: AnimeProject[] = [];
   private jobs: ProductionJob[] = [];
 
   constructor(storagePath = path.join('data', 'studio_projects.json')) {
     this.filePath = path.resolve(storagePath);
+    const baseName = path.basename(this.filePath, '.json');
+    this.projectsRootDir = path.join(path.dirname(this.filePath), `${baseName}_dirs`);
+    this.metaDb = openSqliteMetaDb(path.join(path.dirname(this.filePath), `${baseName}_meta.db`));
     this.load();
   }
 
@@ -383,8 +428,12 @@ export class ProjectStore {
         const raw = fs.readFileSync(this.filePath, 'utf-8');
         const parsed = JSON.parse(raw);
         if (Array.isArray(parsed.projects) && parsed.projects.length > 0) {
-          this.projects = parsed.projects;
+          this.projects = parsed.projects.map((p: AnimeProject) => ({
+            ...p,
+            ownerWorkspaceId: sanitizeWorkspaceId(p.ownerWorkspaceId),
+          }));
           this.jobs = Array.isArray(parsed.jobs) ? parsed.jobs : [];
+          this.syncOrganizedProjectDirs();
           return;
         }
       }
@@ -394,6 +443,60 @@ export class ProjectStore {
 
     this.projects = [buildStarterProject()];
     this.persist();
+  }
+
+  private syncProjectDirectory(project: AnimeProject): void {
+    try {
+      const safeId = project.id.replace(/[^a-zA-Z0-9_-]/g, '');
+      if (!safeId) return;
+      const projDir = path.join(this.projectsRootDir, safeId);
+      const episodesDir = path.join(projDir, 'episodes');
+      const backupsDir = path.join(projDir, 'backups');
+      fs.mkdirSync(episodesDir, { recursive: true });
+      fs.mkdirSync(backupsDir, { recursive: true });
+
+      const projFile = path.join(projDir, 'project.json');
+      const tmp = `${projFile}.${process.pid}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(project, null, 2), 'utf-8');
+      fs.renameSync(tmp, projFile);
+
+      for (const ep of project.episodes) {
+        const epSafe = ep.id.replace(/[^a-zA-Z0-9_-]/g, '') || `ep_${ep.episodeNumber}`;
+        const epFile = path.join(episodesDir, `${epSafe}.json`);
+        const epTmp = `${epFile}.${process.pid}.tmp`;
+        fs.writeFileSync(epTmp, JSON.stringify(ep, null, 2), 'utf-8');
+        fs.renameSync(epTmp, epFile);
+      }
+
+      if (this.metaDb) {
+        const stmt = this.metaDb.prepare(`
+          INSERT INTO projects_index (id, workspace_id, title, episodes_count, characters_count, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?)
+          ON CONFLICT(id) DO UPDATE SET
+            workspace_id=excluded.workspace_id,
+            title=excluded.title,
+            episodes_count=excluded.episodes_count,
+            characters_count=excluded.characters_count,
+            updated_at=excluded.updated_at
+        `);
+        stmt.run(
+          project.id,
+          sanitizeWorkspaceId(project.ownerWorkspaceId),
+          project.title,
+          project.episodes.length,
+          project.characters.length,
+          project.updatedAt,
+        );
+      }
+    } catch {
+      // Ignore write failures in read-only containers
+    }
+  }
+
+  private syncOrganizedProjectDirs(): void {
+    for (const proj of this.projects) {
+      this.syncProjectDirectory(proj);
+    }
   }
 
   private persist(): void {
@@ -406,13 +509,23 @@ export class ProjectStore {
         'utf-8',
       );
       fs.renameSync(tmp, this.filePath);
+      this.syncOrganizedProjectDirs();
     } catch {
       // Ignore write failures in read-only containers
     }
   }
 
-  listProjects(): AnimeProject[] {
-    return this.projects;
+  getOrganizedProjectDir(projectId: string): string {
+    const safeId = projectId.replace(/[^a-zA-Z0-9_-]/g, '');
+    return path.join(this.projectsRootDir, safeId);
+  }
+
+  listProjects(workspaceFilter?: string, includeAll = false): AnimeProject[] {
+    if (includeAll || !workspaceFilter) {
+      return this.projects;
+    }
+    const targetWs = sanitizeWorkspaceId(workspaceFilter);
+    return this.projects.filter((p) => sanitizeWorkspaceId(p.ownerWorkspaceId) === targetWs);
   }
 
   getProject(id: string): AnimeProject | undefined {
@@ -431,6 +544,7 @@ export class ProjectStore {
   }
 
   saveProject(project: AnimeProject): AnimeProject {
+    project.ownerWorkspaceId = sanitizeWorkspaceId(project.ownerWorkspaceId);
     project.updatedAt = new Date().toISOString();
     const index = this.projects.findIndex((p) => p.id === project.id);
     if (index >= 0) {
@@ -440,6 +554,45 @@ export class ProjectStore {
     }
     this.persist();
     return project;
+  }
+
+  importLegacyProject(rawInput: unknown, workspaceId = DEFAULT_WORKSPACE_ID): AnimeProject {
+    if (!rawInput || typeof rawInput !== 'object' || Array.isArray(rawInput)) {
+      throw new Error('بيانات المشروع القديم غير صالحة للاستيراد.');
+    }
+    const obj = rawInput as Record<string, any>;
+    if (typeof obj.title !== 'string' || !obj.title.trim()) {
+      throw new Error('حقل العنوان (title) مفقود في المشروع المستورد.');
+    }
+    const starter = buildStarterProject();
+    const now = new Date().toISOString();
+    const importedId =
+      typeof obj.id === 'string' && obj.id.trim()
+        ? obj.id.trim().replace(/[^a-zA-Z0-9_-]/g, '')
+        : `proj-imported-${Date.now()}`;
+
+    const normalized: AnimeProject = {
+      ...starter,
+      ...obj,
+      id: importedId || `proj-imported-${Date.now()}`,
+      ownerWorkspaceId: sanitizeWorkspaceId(workspaceId),
+      version: 'HIKAYA-STUDIO-GOOGLE-V5',
+      title: obj.title.trim(),
+      japaneseTitle: String(obj.japaneseTitle || 'インポート作品'),
+      genre: String(obj.genre || 'أنمي مخصص'),
+      premise: String(obj.premise || obj.mainPlot || obj.title),
+      mainPlot: String(obj.mainPlot || obj.premise || ''),
+      subPlots: Array.isArray(obj.subPlots) ? obj.subPlots : [],
+      themes: Array.isArray(obj.themes) ? obj.themes : [],
+      world: obj.world?.worldName ? obj.world : starter.world,
+      characters: Array.isArray(obj.characters) && obj.characters.length > 0 ? obj.characters : starter.characters,
+      continuity: obj.continuity?.timeline ? obj.continuity : starter.continuity,
+      episodes: Array.isArray(obj.episodes) && obj.episodes.length > 0 ? obj.episodes : starter.episodes,
+      createdAt: typeof obj.createdAt === 'string' ? obj.createdAt : now,
+      updatedAt: now,
+    };
+    this.recordRevision(normalized, 'legacy_project_imported', `تم استيراد المشروع "${normalized.title}" وترقيته إلى HIKAYA V5.`);
+    return this.saveProject(normalized);
   }
 
   duplicateProject(sourceId: string, newTitle?: string): AnimeProject {
@@ -501,25 +654,46 @@ export class ProjectStore {
     return buildVerifiedBackupEnvelope(project);
   }
 
-  restoreProjectBackup(envelope: ProjectBackupEnvelope): AnimeProject {
-    if (!envelope || envelope.format !== 'HIKAYA-PROJECT-BACKUP-V1' || !envelope.project) {
-      throw new Error('صيغة النسخة الاحتياطية غير صالحة (يجب أن تطابق HIKAYA-PROJECT-BACKUP-V1).');
+  exportEncryptedProjectBackup(
+    projectId: string,
+    passphrase?: string,
+  ): EncryptedProjectBackupEnvelope {
+    const project = this.getProject(projectId);
+    if (!project) {
+      throw new Error('المشروع غير موجود.');
     }
-    const recomputed = crypto
-      .createHash('sha256')
-      .update(JSON.stringify(envelope.project))
-      .digest('hex');
-    if (recomputed !== envelope.sha256) {
-      throw new Error('تعذر استعادة النسخة الاحتياطية: فشل التحقق من بصمة التكامل SHA-256 (الملف معدّل أو تالف).');
+    const envelope = buildEncryptedBackupEnvelope(project, passphrase);
+    try {
+      const backupsDir = path.join(this.getOrganizedProjectDir(project.id), 'backups');
+      fs.mkdirSync(backupsDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(backupsDir, `backup_${Date.now()}.enc.json`),
+        JSON.stringify(envelope, null, 2),
+        { encoding: 'utf-8', mode: 0o600 },
+      );
+    } catch {
+      // Ignore write failures in read-only environments
     }
-    const cleanProject: AnimeProject = JSON.parse(JSON.stringify(envelope.project));
+    return envelope;
+  }
+
+  restoreProjectBackup(
+    envelope: ProjectBackupEnvelope | EncryptedProjectBackupEnvelope,
+    passphrase?: string,
+    targetWorkspaceId?: string,
+  ): AnimeProject {
+    const verified = decryptAndVerifyBackupEnvelope(envelope, passphrase);
+    const cleanProject: AnimeProject = JSON.parse(JSON.stringify(verified.project));
     if (!cleanProject.id || !cleanProject.title) {
       throw new Error('بيانات المشروع داخل النسخة الاحتياطية ناقصة.');
     }
+    if (targetWorkspaceId) {
+      cleanProject.ownerWorkspaceId = sanitizeWorkspaceId(targetWorkspaceId);
+    }
     this.recordRevision(
       cleanProject,
-      'backup_restored',
-      `تمت استعادة المشروع من نسخة احتياطية موثقة (${envelope.sha256.slice(0, 12)}).`,
+      verified.encrypted ? 'encrypted_backup_restored' : 'backup_restored',
+      `تمت استعادة المشروع من نسخة احتياطية ${verified.encrypted ? 'مشفرة (AES-256-GCM)' : 'موثقة'} (${verified.sha256.slice(0, 12)}).`,
     );
     return this.saveProject(cleanProject);
   }
@@ -531,6 +705,8 @@ export class ProjectStore {
     totalBytes: number;
     imageFilesCount: number;
     videoFilesCount: number;
+    organizedDirPath: string;
+    sqliteIndexActive: boolean;
   } {
     const project = this.getProject(projectId);
     if (!project) {
@@ -541,6 +717,8 @@ export class ProjectStore {
         totalBytes: 0,
         imageFilesCount: 0,
         videoFilesCount: 0,
+        organizedDirPath: this.getOrganizedProjectDir(projectId),
+        sqliteIndexActive: Boolean(this.metaDb),
       };
     }
 
@@ -587,6 +765,8 @@ export class ProjectStore {
       totalBytes: projectJsonBytes + imagesBytes + videosBytes,
       imageFilesCount,
       videoFilesCount,
+      organizedDirPath: this.getOrganizedProjectDir(project.id),
+      sqliteIndexActive: Boolean(this.metaDb),
     };
   }
 
@@ -595,6 +775,13 @@ export class ProjectStore {
     this.projects = this.projects.filter((p) => p.id !== id);
     if (this.projects.length === 0) {
       this.projects = [buildStarterProject()];
+    }
+    try {
+      if (this.metaDb) {
+        this.metaDb.prepare('DELETE FROM projects_index WHERE id = ?').run(id);
+      }
+    } catch {
+      // Ignore SQLite cleanup error
     }
     this.persist();
     return this.projects.length < before;
@@ -733,19 +920,19 @@ export function buildPhase1AuditReport(): Phase1AuditReport {
         path: 'src/studio/continuityEngine.ts & qcEngine.ts',
         category: 'new_v5_studio',
         status: 'operational',
-        description: 'نظام الاستمرارية ومراقبة الجودة المكون من 11 فحصاً قياسياً.',
+        description: 'نظام الاستمرارية ومراقبة الجودة المكون من 15 فحصاً قياسياً مع اقتراحات الإصلاح.',
       },
       {
-        path: 'Browser Canvas Animatic + WebAudio + ZIP/WebM',
+        path: 'Browser Canvas Animatic + FFmpeg MP4 + ZIP/SRT',
         category: 'new_v5_studio',
         status: 'partial_browser_only',
-        description: 'تحريك ثنائي الأبعاد تفاعلي وتوليد مؤثرات صوتية وتصدير WebM/ZIP داخل المتصفح بدون GPU.',
+        description: 'تحريك ثنائي الأبعاد وتصيير Animatic MP4 فعلي بترميز H.264/AAC مع بوابة فحص جودة.',
       },
       {
-        path: 'Paid Image/Video Gen & External GPU FFmpeg',
+        path: 'External GPU Worker / Paid Video Gen',
         category: 'new_v5_studio',
         status: 'not_available_without_gpu',
-        description: 'يتطلب مفتاحاً مدفوعاً بموافقتك أو تشغيل Colab/GPU خارجي.',
+        description: 'يتطلب خادم GPU خارجي (ComfyUI/Cloud Worker) لتوليد حركة عصبية كاملة.',
       },
     ],
   };

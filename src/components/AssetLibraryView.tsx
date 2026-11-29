@@ -75,15 +75,28 @@ export const AssetLibraryView: React.FC<AssetLibraryViewProps> = ({
   const [snapshotLabel, setSnapshotLabel] = useState('');
   const [cloneTitle, setCloneTitle] = useState(`${project.title} (نسخة)`);
   const [restoreJson, setRestoreJson] = useState('');
+  const [backupPassphrase, setBackupPassphrase] = useState('');
   const [busy, setBusy] = useState<string | null>(null);
   const [banner, setBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
+  const authHeaders = useCallback(
+    (json = true): Record<string, string> => {
+      const h: Record<string, string> = {};
+      if (json) h['Content-Type'] = 'application/json';
+      if (adminToken) h.Authorization = `Bearer ${adminToken}`;
+      return h;
+    },
+    [adminToken],
+  );
+
   const loadAssets = useCallback(async () => {
-    const res = await fetch(`/api/studio/projects/${project.id}/assets`);
+    const res = await fetch(`/api/studio/projects/${project.id}/assets`, {
+      headers: authHeaders(false),
+    });
     if (res.ok) {
       setAssets(await res.json());
     }
-  }, [project.id]);
+  }, [project.id, authHeaders]);
 
   useEffect(() => {
     setCloneTitle(`${project.title} (نسخة)`);
@@ -96,6 +109,7 @@ export const AssetLibraryView: React.FC<AssetLibraryViewProps> = ({
     try {
       const res = await fetch(`/api/studio/projects/${project.id}/assets/${assetId}/approve`, {
         method: 'POST',
+        headers: authHeaders(false),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'تعذر اعتماد الأصل البصري.');
@@ -115,7 +129,7 @@ export const AssetLibraryView: React.FC<AssetLibraryViewProps> = ({
     try {
       const res = await fetch(`/api/studio/projects/${project.id}/snapshots`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders(true),
         body: JSON.stringify({ label: snapshotLabel.trim() || undefined }),
       });
       const data = await res.json();
@@ -137,7 +151,10 @@ export const AssetLibraryView: React.FC<AssetLibraryViewProps> = ({
     try {
       const res = await fetch(
         `/api/studio/projects/${project.id}/snapshots/${snapshotId}/restore`,
-        { method: 'POST' },
+        {
+          method: 'POST',
+          headers: authHeaders(false),
+        },
       );
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'تعذر استعادة الإصدار.');
@@ -157,7 +174,7 @@ export const AssetLibraryView: React.FC<AssetLibraryViewProps> = ({
     try {
       const res = await fetch(`/api/studio/projects/${project.id}/duplicate`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders(true),
         body: JSON.stringify({ title: cloneTitle.trim() || undefined }),
       });
       const data = await res.json();
@@ -167,6 +184,39 @@ export const AssetLibraryView: React.FC<AssetLibraryViewProps> = ({
       setBanner({ type: 'ok', text: `تم استنساخ المشروع: ${data.project?.title}` });
     } catch (err: any) {
       setBanner({ type: 'err', text: err?.message || 'فشل استنساخ المشروع.' });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleDownloadEncryptedBackup = async () => {
+    if (!adminToken) {
+      setBanner({
+        type: 'err',
+        text: 'يلزم تسجيل دخول المسؤول من قسم AI Providers Management لتصدير نسخة مشفرة V2.',
+      });
+      return;
+    }
+    setBusy('download-enc');
+    setBanner(null);
+    try {
+      const res = await fetch(`/api/studio/projects/${project.id}/backup/encrypted`, {
+        method: 'POST',
+        headers: authHeaders(true),
+        body: JSON.stringify({ passphrase: backupPassphrase.trim() || undefined }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'تعذر إنشاء النسخة المشفرة.');
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `hikaya_backup_v2_enc_${project.id}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      setBanner({ type: 'ok', text: 'تم تنزيل النسخة الاحتياطية المشفرة (AES-256-GCM V2).' });
+    } catch (err: any) {
+      setBanner({ type: 'err', text: err?.message || 'فشل تصدير النسخة المشفرة.' });
     } finally {
       setBusy(null);
     }
@@ -190,11 +240,11 @@ export const AssetLibraryView: React.FC<AssetLibraryViewProps> = ({
       const parsed = JSON.parse(restoreJson);
       const res = await fetch('/api/studio/backups/restore', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${adminToken}`,
-        },
-        body: JSON.stringify(parsed),
+        headers: authHeaders(true),
+        body: JSON.stringify({
+          envelope: parsed,
+          passphrase: backupPassphrase.trim() || undefined,
+        }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'فشل استعادة النسخة الاحتياطية.');
@@ -203,7 +253,7 @@ export const AssetLibraryView: React.FC<AssetLibraryViewProps> = ({
       if (data.project?.id) onSelectProject(data.project.id);
       setBanner({
         type: 'ok',
-        text: `تم التحقق من سلامة SHA-256 واستعادة المشروع "${data.project?.title}" بنجاح.`,
+        text: `تم التحقق من سلامة SHA-256 وفك التشفير واستعادة المشروع "${data.project?.title}" بنجاح.`,
       });
     } catch (err: any) {
       setBanner({ type: 'err', text: err?.message || 'ملف النسخة الاحتياطية غير صالح أو تالف.' });
@@ -371,20 +421,38 @@ export const AssetLibraryView: React.FC<AssetLibraryViewProps> = ({
         </div>
 
         <div className="rounded border border-slate-800 bg-slate-950 p-4 space-y-3">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="font-semibold text-emerald-400 flex items-center gap-2">
               <ShieldCheck className="w-4 h-4" />
-              <span>النسخ الاحتياطي الموثق بـ SHA-256 (خالي من الأسرار)</span>
+              <span>النسخ الاحتياطي الموثق V1/V2 (خالي من الأسرار)</span>
             </span>
-            <a
-              href={`/api/studio/projects/${project.id}/backup`}
-              download={`hikaya_backup_${project.id}.json`}
-              className="inline-flex items-center gap-1 rounded bg-emerald-500 px-2.5 py-1 font-semibold text-slate-950 hover:bg-emerald-400 whitespace-nowrap shrink-0"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>تنزيل Backup</span>
-            </a>
+            <div className="flex flex-wrap gap-1.5">
+              <a
+                href={`/api/studio/projects/${project.id}/backup`}
+                download={`hikaya_backup_${project.id}.json`}
+                className="inline-flex items-center gap-1 rounded bg-emerald-500 px-2.5 py-1 font-semibold text-slate-950 hover:bg-emerald-400 whitespace-nowrap shrink-0"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Backup V1</span>
+              </a>
+              <button
+                type="button"
+                disabled={busy === 'download-enc'}
+                onClick={() => void handleDownloadEncryptedBackup()}
+                className="inline-flex items-center gap-1 rounded border border-amber-500/40 bg-amber-500/15 px-2.5 py-1 font-semibold text-amber-300 hover:bg-amber-500/25 whitespace-nowrap shrink-0"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>تصدير مشفر V2</span>
+              </button>
+            </div>
           </div>
+          <input
+            type="password"
+            value={backupPassphrase}
+            onChange={(e) => setBackupPassphrase(e.target.value)}
+            placeholder="عبارة مرور اختيارية لتشفير/فك تشفير النسخة V2 (AES-256-GCM)..."
+            className="w-full rounded border border-slate-800 bg-[#0B101B] px-2.5 py-1.5 text-slate-200"
+          />
           <div className="flex flex-wrap items-center gap-2">
             <label className="inline-flex items-center gap-1.5 rounded border border-slate-700 bg-[#0B101B] px-2.5 py-1.5 text-slate-300 cursor-pointer hover:border-sky-500">
               <Upload className="w-3.5 h-3.5" />
@@ -410,7 +478,7 @@ export const AssetLibraryView: React.FC<AssetLibraryViewProps> = ({
             rows={2}
             value={restoreJson}
             onChange={(e) => setRestoreJson(e.target.value)}
-            placeholder="أو الصق محتوى JSON للنسخة الاحتياطية الموثقة هنا..."
+            placeholder="أو الصق محتوى JSON للنسخة الاحتياطية V1/V2 هنا..."
             className="w-full rounded border border-slate-800 bg-[#0B101B] px-2.5 py-1.5 font-mono text-[11px] text-slate-200"
           />
         </div>

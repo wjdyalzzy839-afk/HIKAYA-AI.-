@@ -1,8 +1,10 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   Archive,
   BookOpen,
   CheckCircle2,
+  Cpu,
   Database,
   Download,
   FileText,
@@ -10,20 +12,45 @@ import {
   Lock,
   Search,
   Send,
+  ShieldAlert,
   Trash2,
+  Upload,
 } from 'lucide-react';
 import type {
   AIProviderInfo,
   AnimeProject,
   Episode,
+  ExportManifestReport,
+  LocalModelInferenceResult,
+  LocalModelStatus,
   Phase1AuditReport,
   ProductionJob,
 } from '../studio/types.ts';
+import { AssetLibraryView } from './AssetLibraryView.tsx';
 
-export const ExportCenterView: React.FC<{ project: AnimeProject; activeEpisode: Episode }> = ({
-  project,
-  activeEpisode,
-}) => {
+export const ExportCenterView: React.FC<{
+  project: AnimeProject;
+  activeEpisode: Episode;
+  adminToken?: string | null;
+}> = ({ project, activeEpisode, adminToken }) => {
+  const [manifest, setManifest] = useState<ExportManifestReport | null>(null);
+  const [encPassphrase, setEncPassphrase] = useState('');
+  const [exportMsg, setExportMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [busyEnc, setBusyEnc] = useState(false);
+
+  const loadManifest = useCallback(async () => {
+    const headers: Record<string, string> = {};
+    if (adminToken) headers.Authorization = `Bearer ${adminToken}`;
+    const res = await fetch(`/api/studio/projects/${project.id}/export/manifest`, { headers });
+    if (res.ok) {
+      setManifest(await res.json());
+    }
+  }, [project.id, adminToken]);
+
+  useEffect(() => {
+    void loadManifest();
+  }, [loadManifest, project.updatedAt]);
+
   const downloadProjectJson = () => {
     const blob = new Blob([JSON.stringify(project, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -34,14 +61,79 @@ export const ExportCenterView: React.FC<{ project: AnimeProject; activeEpisode: 
     URL.revokeObjectURL(url);
   };
 
+  const downloadEncryptedBackupV2 = async () => {
+    if (!adminToken) {
+      setExportMsg({
+        type: 'err',
+        text: 'يلزم تسجيل دخول المسؤول من قسم AI Providers Management لتصدير نسخة مشفرة V2.',
+      });
+      return;
+    }
+    setBusyEnc(true);
+    setExportMsg(null);
+    try {
+      const res = await fetch(`/api/studio/projects/${project.id}/backup/encrypted`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({ passphrase: encPassphrase.trim() || undefined }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'تعذر تصدير النسخة المشفرة.');
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `hikaya_backup_v2_enc_${project.id}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      setExportMsg({ type: 'ok', text: 'تم تنزيل النسخة الاحتياطية المشفرة (AES-256-GCM V2).' });
+    } catch (err: any) {
+      setExportMsg({ type: 'err', text: err?.message || 'فشل تصدير النسخة المشفرة.' });
+    } finally {
+      setBusyEnc(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div className="border-b border-slate-800/80 pb-4">
         <h2 className="text-2xl font-bold text-slate-100">مركز التصدير (Export Center)</h2>
         <p className="text-sm text-slate-400">
-          تصدير حزمة المشروع الكاملة بصيغة ZIP (تتضمن السيناريو، الشخصيات، الاستمرارية، ملفات الصوت WAV، وتقارير الجودة) مع ملفات الترجمة SRT.
+          تصدير حزمة المشروع الكاملة بصيغة ZIP مع بوابة فحص الجودة (QC Export Gate) وسجل البصمات SHA-256 وملفات الترجمة SRT.
         </p>
       </div>
+
+      {exportMsg && (
+        <div
+          className={`rounded-md border px-4 py-2.5 text-xs ${
+            exportMsg.type === 'ok'
+              ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200'
+              : 'border-rose-500/40 bg-rose-500/10 text-rose-200'
+          }`}
+        >
+          {exportMsg.text}
+        </div>
+      )}
+
+      {manifest?.qcBlocked && (
+        <div className="rounded-lg border border-rose-500/50 bg-rose-500/10 p-5 space-y-2 text-xs">
+          <div className="flex items-center gap-2 text-rose-300 font-semibold text-sm">
+            <ShieldAlert className="w-5 h-5" />
+            <span>التصدير النهائي محجوب بواسطة بوابة الجودة (QC Blocking Gate)</span>
+          </div>
+          <p className="text-rose-200">
+            يوجد إخفاق حرج (FAIL) في تقارير الجودة يمنع تنزيل حزمة ZIP النهائية حتى يتم إصلاحه:
+          </p>
+          <ul className="space-y-1 text-rose-200 font-mono">
+            {manifest.blockingFailures.map((fail, i) => (
+              <li key={i}>• {fail}</li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
         <div className="rounded-lg border border-amber-500/40 bg-[#0B101B] p-6 space-y-4">
@@ -50,16 +142,51 @@ export const ExportCenterView: React.FC<{ project: AnimeProject; activeEpisode: 
             <span>حزمة المشروع النهائية (ZIP Bundle)</span>
           </div>
           <p className="text-xs text-slate-300 leading-relaxed">
-            يجمع ملف ZIP الحقيقي جميع بيانات المشروع والشخصيات والعالم والسيناريو وترجمات SRT الثلاث وملفات WAV اليابانية المولدة وتقارير QC.
+            يجمع ملف ZIP الحقيقي جميع بيانات المشروع والشخصيات والعالم والسيناريو وترجمات SRT الثلاث وملفات WAV المولدة وتقارير QC.
           </p>
-          <a
-            href={`/api/studio/projects/${project.id}/export/zip`}
-            download={`hikaya_${project.id}.zip`}
-            className="inline-flex items-center gap-2 rounded-md bg-amber-500 px-4 py-2.5 text-sm font-semibold text-slate-950 hover:bg-amber-400 whitespace-nowrap shrink-0"
-          >
-            <Download className="w-4 h-4" />
-            <span>تنزيل حزمة ZIP الكاملة</span>
-          </a>
+          {manifest?.qcBlocked ? (
+            <button
+              type="button"
+              disabled
+              className="inline-flex items-center gap-2 rounded-md bg-slate-800 px-4 py-2.5 text-sm font-semibold text-slate-500 cursor-not-allowed whitespace-nowrap shrink-0"
+            >
+              <AlertTriangle className="w-4 h-4" />
+              <span>التنزيل محجوب (أصلح أخطاء QC أولاً)</span>
+            </button>
+          ) : (
+            <a
+              href={`/api/studio/projects/${project.id}/export/zip`}
+              download={`hikaya_${project.id}.zip`}
+              className="inline-flex items-center gap-2 rounded-md bg-amber-500 px-4 py-2.5 text-sm font-semibold text-slate-950 hover:bg-amber-400 whitespace-nowrap shrink-0"
+            >
+              <Download className="w-4 h-4" />
+              <span>تنزيل حزمة ZIP الكاملة</span>
+            </a>
+          )}
+
+          <div className="pt-3 border-t border-slate-800/80 space-y-2 text-xs">
+            <div className="font-semibold text-emerald-400">
+              نسخة احتياطية مشفرة (AES-256-GCM Backup V2)
+            </div>
+            <div className="flex gap-2">
+              <input
+                type="password"
+                value={encPassphrase}
+                onChange={(e) => setEncPassphrase(e.target.value)}
+                placeholder="عبارة مرور اختيارية للتشفير..."
+                className="flex-1 rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-100"
+              />
+              <button
+                type="button"
+                disabled={busyEnc}
+                onClick={() => void downloadEncryptedBackupV2()}
+                className="inline-flex items-center gap-1.5 rounded border border-emerald-500/40 bg-emerald-500/15 px-3 py-1.5 font-semibold text-emerald-300 hover:bg-emerald-500/25 whitespace-nowrap shrink-0"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>{busyEnc ? 'جاري التشفير...' : 'تنزيل مشفر V2'}</span>
+              </button>
+            </div>
+          </div>
         </div>
 
         <div className="rounded-lg border border-slate-800 bg-[#0B101B] p-6 space-y-4">
@@ -104,6 +231,29 @@ export const ExportCenterView: React.FC<{ project: AnimeProject; activeEpisode: 
         </div>
       </div>
 
+      {/* Export Manifest Table with SHA-256 hashes */}
+      {manifest && manifest.entries.length > 0 && (
+        <div className="rounded-lg border border-slate-800 bg-[#0B101B] p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="font-semibold text-slate-100">
+              بيان ملفات التصدير والتحقق من التكامل ({manifest.totalFiles} ملف ·{' '}
+              {Math.round(manifest.totalBytes / 1024)} KB)
+            </span>
+            <span className="font-mono text-slate-400">SHA-256 VERIFIED MANIFEST</span>
+          </div>
+          <div className="max-h-56 overflow-y-auto divide-y divide-slate-800/70 text-[11px] font-mono">
+            {manifest.entries.map((entry) => (
+              <div key={entry.path} className="py-2 flex flex-wrap items-center justify-between gap-3">
+                <span className="text-sky-300">{entry.path}</span>
+                <span className="text-slate-400">
+                  {entry.kind} · {entry.sizeBytes} B · {entry.sha256.slice(0, 14)}...
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {(activeEpisode.renderedVideos ?? []).length > 0 && (
         <div className="rounded-lg border border-emerald-500/30 bg-[#0B101B] p-6 space-y-4">
           <div className="font-semibold text-emerald-400">
@@ -138,16 +288,24 @@ export const ExportCenterView: React.FC<{ project: AnimeProject; activeEpisode: 
 
 interface LibraryCoreProps {
   projects: AnimeProject[];
+  activeProject: AnimeProject;
   activeProjectId: string;
+  adminToken: string | null;
   onSelectProject: (id: string) => void;
   onDeleteProject: (id: string) => Promise<void>;
+  onRefreshProject: (updated: AnimeProject) => void;
+  onReloadAll: () => Promise<void>;
 }
 
 export const ProjectLibraryAndCoreView: React.FC<LibraryCoreProps> = ({
   projects,
+  activeProject,
   activeProjectId,
+  adminToken,
   onSelectProject,
   onDeleteProject,
+  onRefreshProject,
+  onReloadAll,
 }) => {
   const [question, setQuestion] = useState('ما هو موقع اليمن أو مملكة سبأ؟');
   const [qaResult, setQaResult] = useState<any>(null);
@@ -167,11 +325,27 @@ export const ProjectLibraryAndCoreView: React.FC<LibraryCoreProps> = ({
     modelConfig: any;
   } | null>(null);
 
+  const [legacyJson, setLegacyJson] = useState('');
+  const [importMsg, setImportMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [importing, setImporting] = useState(false);
+
+  const [modelStatus, setModelStatus] = useState<LocalModelStatus | null>(null);
+  const [modelPrompt, setModelPrompt] = useState('ما هي عاصمة مملكة سبأ؟');
+  const [modelInfer, setModelInfer] = useState<LocalModelInferenceResult | null>(null);
+
+  const authHeaders = (json = true): Record<string, string> => {
+    const h: Record<string, string> = {};
+    if (json) h['Content-Type'] = 'application/json';
+    if (adminToken) h.Authorization = `Bearer ${adminToken}`;
+    return h;
+  };
+
   const loadKnowledgeAndMemory = async () => {
-    const [kRes, mRes, tRes] = await Promise.all([
+    const [kRes, mRes, tRes, modRes] = await Promise.all([
       fetch('/api/knowledge'),
       fetch('/api/memories'),
       fetch('/api/tokenizer/vocab'),
+      fetch('/api/model/status'),
     ]);
     const kData = await kRes.json();
     const mData = await mRes.json();
@@ -180,6 +354,9 @@ export const ProjectLibraryAndCoreView: React.FC<LibraryCoreProps> = ({
     setAuditLog(kData.auditLog ?? []);
     setMemories(mData.items ?? []);
     setCorpusInfo(tData);
+    if (modRes.ok) {
+      setModelStatus(await modRes.json());
+    }
   };
 
   useEffect(() => {
@@ -199,7 +376,7 @@ export const ProjectLibraryAndCoreView: React.FC<LibraryCoreProps> = ({
     if (!memContent.trim()) return;
     await fetch('/api/qa/remember', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders(true),
       body: JSON.stringify({ content: memContent, category: 'تاريخ' }),
     });
     setMemContent('');
@@ -209,7 +386,7 @@ export const ProjectLibraryAndCoreView: React.FC<LibraryCoreProps> = ({
   const updateKnowledgeStatus = async (id: string, newStatus: string) => {
     const res = await fetch(`/api/knowledge/${id}/status`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders(true),
       body: JSON.stringify({
         new_status: newStatus,
         reviewer,
@@ -234,21 +411,60 @@ export const ProjectLibraryAndCoreView: React.FC<LibraryCoreProps> = ({
     setTokEncoded(await res.json());
   };
 
+  const handleImportLegacyProject = async () => {
+    if (!legacyJson.trim()) return;
+    setImporting(true);
+    setImportMsg(null);
+    try {
+      const parsed = JSON.parse(legacyJson);
+      const res = await fetch('/api/studio/projects/import', {
+        method: 'POST',
+        headers: authHeaders(true),
+        body: JSON.stringify(parsed),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'تعذر استيراد المشروع.');
+      setLegacyJson('');
+      await onReloadAll();
+      if (data.project?.id) onSelectProject(data.project.id);
+      setImportMsg({
+        type: 'ok',
+        text: `تم استيراد وترقية المشروع "${data.project?.title}" وحفظه في مجلد منظم.`,
+      });
+    } catch (err: any) {
+      setImportMsg({ type: 'err', text: err?.message || 'ملف JSON غير صالح.' });
+    } finally {
+      setImporting(false);
+    }
+  };
+
+  const handleModelInfer = async () => {
+    if (!modelPrompt.trim()) return;
+    const res = await fetch('/api/model/infer', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prompt: modelPrompt }),
+    });
+    if (res.ok) setModelInfer(await res.json());
+  };
+
   return (
     <div className="space-y-8">
       <div className="border-b border-slate-800/80 pb-4">
         <h2 className="text-2xl font-bold text-slate-100">مكتبة المشاريع + محرك حكاية الأصلي</h2>
         <p className="text-sm text-slate-400">
-          إدارة مشاريع الأنمي المحفوظة مع واجهة تشغيل كاملة لمحرك المعرفة والذاكرة والمُقطِّع اللغوي الأصلي.
+          إدارة مشاريع الأنمي المحفوظة ومكتبة الأصول المركزية مع واجهة تشغيل كاملة لمحرك المعرفة والذاكرة والمُقطِّع اللغوي والنموذج المحلي.
         </p>
       </div>
 
-      {/* Saved Projects */}
-      <div className="space-y-3">
-        <h3 className="font-semibold text-amber-400 flex items-center gap-2">
-          <FolderOpen className="w-4 h-4" />
-          <span>مشاريع الاستوديو ({projects.length})</span>
-        </h3>
+      {/* Saved Projects + Legacy Project Importer */}
+      <div className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h3 className="font-semibold text-amber-400 flex items-center gap-2">
+            <FolderOpen className="w-4 h-4" />
+            <span>مشاريع الاستوديو ({projects.length})</span>
+          </h3>
+        </div>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {projects.map((p) => (
             <div
@@ -277,7 +493,7 @@ export const ProjectLibraryAndCoreView: React.FC<LibraryCoreProps> = ({
                 {projects.length > 1 && (
                   <button
                     type="button"
-                    onClick={() => onDeleteProject(p.id)}
+                    onClick={() => void onDeleteProject(p.id)}
                     className="rounded border border-slate-700 p-1.5 text-slate-400 hover:text-rose-400"
                     aria-label="حذف المشروع"
                   >
@@ -288,7 +504,60 @@ export const ProjectLibraryAndCoreView: React.FC<LibraryCoreProps> = ({
             </div>
           ))}
         </div>
+
+        {/* Legacy Project Import */}
+        <div className="rounded-lg border border-slate-800 bg-[#0B101B] p-4 space-y-3 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-semibold text-sky-400 flex items-center gap-2">
+              <Upload className="w-4 h-4" />
+              <span>استيراد مشروع محلي قديم (Import Legacy Project JSON)</span>
+            </span>
+            <label className="inline-flex items-center gap-1.5 rounded border border-slate-700 bg-slate-950 px-2.5 py-1 text-slate-300 cursor-pointer hover:border-sky-500">
+              <span>اختيار ملف JSON</span>
+              <input
+                type="file"
+                accept=".json,application/json"
+                onChange={async (e) => {
+                  const file = e.target.files?.[0];
+                  if (file) setLegacyJson(await file.text());
+                }}
+                className="hidden"
+              />
+            </label>
+          </div>
+          <div className="flex gap-2">
+            <textarea
+              rows={2}
+              value={legacyJson}
+              onChange={(e) => setLegacyJson(e.target.value)}
+              placeholder="الصق بيانات JSON لمشروع قديم لترقيته وتخزينه في مجلد المشروع..."
+              className="flex-1 rounded border border-slate-800 bg-slate-950 px-3 py-1.5 font-mono text-[11px] text-slate-200"
+            />
+            <button
+              type="button"
+              disabled={importing || !legacyJson.trim()}
+              onClick={() => void handleImportLegacyProject()}
+              className="rounded bg-sky-500 px-4 py-2 font-semibold text-slate-950 hover:bg-sky-400 disabled:opacity-50 whitespace-nowrap shrink-0"
+            >
+              {importing ? 'جاري الاستيراد...' : 'استيراد المشروع'}
+            </button>
+          </div>
+          {importMsg && (
+            <div className={importMsg.type === 'ok' ? 'text-emerald-300' : 'text-rose-300'}>
+              {importMsg.text}
+            </div>
+          )}
+        </div>
       </div>
+
+      {/* Central Asset Library, Snapshots, Approvals & Verified Backups */}
+      <AssetLibraryView
+        project={activeProject}
+        adminToken={adminToken}
+        onSelectProject={onSelectProject}
+        onRefreshProject={onRefreshProject}
+        onReloadAll={onReloadAll}
+      />
 
       {/* Original HIKAYA Knowledge & QA Engine */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -370,7 +639,7 @@ export const ProjectLibraryAndCoreView: React.FC<LibraryCoreProps> = ({
         </div>
       </div>
 
-      {/* Knowledge Manager & Tokenizer */}
+      {/* Knowledge Manager, Tokenizer & Local PyTorch Model Bridge */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <div className="rounded-lg border border-slate-800 bg-[#0B101B] p-5 space-y-3">
           <h3 className="font-semibold text-slate-100 flex items-center gap-2">
@@ -426,38 +695,77 @@ export const ProjectLibraryAndCoreView: React.FC<LibraryCoreProps> = ({
           )}
         </div>
 
-        <div className="rounded-lg border border-slate-800 bg-[#0B101B] p-5 space-y-3">
-          <h3 className="font-semibold text-slate-100 flex items-center gap-2">
-            <BookOpen className="w-4 h-4 text-sky-400" />
-            <span>المُقطِّع اللغوي العربي (HikayaTokenizer) والنموذج الأصلي</span>
-          </h3>
-          {corpusInfo && (
-            <div className="text-xs font-mono text-slate-400">
-              Vocab: {corpusInfo.vocabSize} tokens · Training lines: {corpusInfo.trainingLines.length} ·
-              Weights preserved: {String(corpusInfo.modelConfig.weightsPreserved)} (hikaya_model.pt)
+        <div className="rounded-lg border border-slate-800 bg-[#0B101B] p-5 space-y-4">
+          <div className="space-y-3">
+            <h3 className="font-semibold text-slate-100 flex items-center gap-2">
+              <BookOpen className="w-4 h-4 text-sky-400" />
+              <span>المُقطِّع اللغوي العربي (HikayaTokenizer) والنموذج الأصلي</span>
+            </h3>
+            {corpusInfo && (
+              <div className="text-xs font-mono text-slate-400">
+                Vocab: {corpusInfo.vocabSize} tokens · Training lines: {corpusInfo.trainingLines.length} ·
+                Weights preserved: {String(corpusInfo.modelConfig.weightsPreserved)} (hikaya_model.pt)
+              </div>
+            )}
+            <div className="flex gap-2">
+              <input
+                type="text"
+                value={tokText}
+                onChange={(e) => setTokText(e.target.value)}
+                className="flex-1 rounded border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100"
+              />
+              <button
+                type="button"
+                onClick={runEncode}
+                className="rounded bg-sky-500 px-3 py-1.5 text-xs font-semibold text-slate-950 whitespace-nowrap shrink-0"
+              >
+                تقطيع (Encode)
+              </button>
             </div>
-          )}
-          <div className="flex gap-2">
-            <input
-              type="text"
-              value={tokText}
-              onChange={(e) => setTokText(e.target.value)}
-              className="flex-1 rounded border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100"
-            />
-            <button
-              type="button"
-              onClick={runEncode}
-              className="rounded bg-sky-500 px-3 py-1.5 text-xs font-semibold text-slate-950 whitespace-nowrap shrink-0"
-            >
-              تقطيع (Encode)
-            </button>
+            {tokEncoded && (
+              <div className="rounded border border-slate-800 bg-slate-950 p-3 text-xs font-mono space-y-1">
+                <div className="text-sky-300">Tokens: {tokEncoded.tokens.join(' | ')}</div>
+                <div className="text-amber-300">IDs: [{tokEncoded.ids.join(', ')}]</div>
+              </div>
+            )}
           </div>
-          {tokEncoded && (
-            <div className="rounded border border-slate-800 bg-slate-950 p-3 text-xs font-mono space-y-1">
-              <div className="text-sky-300">Tokens: {tokEncoded.tokens.join(' | ')}</div>
-              <div className="text-amber-300">IDs: [{tokEncoded.ids.join(', ')}]</div>
+
+          <div className="pt-3 border-t border-slate-800 space-y-3 text-xs">
+            <div className="font-semibold text-amber-400 flex items-center gap-2">
+              <Cpu className="w-4 h-4" />
+              <span>حالة واستدلال النموذج المحلي (hikaya_model.pt)</span>
             </div>
-          )}
+            {modelStatus && (
+              <div className="font-mono text-slate-400">
+                {modelStatus.modelFileExists ? `${Math.round(modelStatus.modelSizeBytes / 1024)} KB` : 'missing'} ·{' '}
+                {modelStatus.pythonVersion || 'no python'} ·{' '}
+                {modelStatus.torchAvailable ? `PyTorch ${modelStatus.torchVersion}` : 'Fallback Mode (No PyTorch)'}
+              </div>
+            )}
+            <div className="flex gap-2">
+              <input
+                type="text"
+                value={modelPrompt}
+                onChange={(e) => setModelPrompt(e.target.value)}
+                className="flex-1 rounded border border-slate-700 bg-slate-950 px-3 py-1.5 text-slate-100"
+              />
+              <button
+                type="button"
+                onClick={() => void handleModelInfer()}
+                className="rounded border border-sky-500/40 bg-sky-500/15 px-3 py-1.5 font-semibold text-sky-300 hover:bg-sky-500/25"
+              >
+                استدلال محلي
+              </button>
+            </div>
+            {modelInfer && (
+              <div className="rounded border border-slate-800 bg-slate-950 p-3 space-y-1">
+                <div className="text-slate-200">{modelInfer.outputText}</div>
+                {modelInfer.warning && (
+                  <div className="text-amber-300 text-[11px]">{modelInfer.warning}</div>
+                )}
+              </div>
+            )}
+          </div>
         </div>
       </div>
     </div>

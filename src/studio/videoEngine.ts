@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { GENERATED_IMAGES_DIR } from './imageEngine.ts';
-import { assertSafeFileWithinDir } from './securityMiddleware.ts';
+import { assertSafeFileWithinDir, validateExternalHttpUrl } from './securityMiddleware.ts';
 import type {
   AnimeProject,
   Episode,
@@ -19,7 +19,18 @@ export interface ExternalAnimationAdapter {
   id: string;
   name: string;
   mode: 'gpu_cloud' | 'external_worker';
+  envKey: 'COMFYUI_API_URL' | 'EXTERNAL_VIDEO_WORKER_URL';
   isAvailable(): boolean;
+  notes: string;
+}
+
+export interface ExternalWorkerHealthStatus {
+  id: string;
+  name: string;
+  available: boolean;
+  reachable: boolean;
+  status: 'unconfigured' | 'online' | 'unreachable' | 'invalid_url';
+  latencyMs?: number;
   notes: string;
 }
 
@@ -28,6 +39,7 @@ export const EXTERNAL_ANIMATION_ADAPTERS: ExternalAnimationAdapter[] = [
     id: 'animatediff-comfyui',
     name: 'AnimateDiff / ComfyUI Worker',
     mode: 'external_worker',
+    envKey: 'COMFYUI_API_URL',
     isAvailable: () => Boolean(process.env.COMFYUI_API_URL?.trim()),
     notes: 'يتطلب خادم GPU خارجي متصلاً عبر COMFYUI_API_URL لتحويل الإطارات إلى حركة عصبية كاملة.',
   },
@@ -35,10 +47,83 @@ export const EXTERNAL_ANIMATION_ADAPTERS: ExternalAnimationAdapter[] = [
     id: 'cloud-video-gen',
     name: 'Cloud Video Diffusion Adapter',
     mode: 'gpu_cloud',
+    envKey: 'EXTERNAL_VIDEO_WORKER_URL',
     isAvailable: () => Boolean(process.env.EXTERNAL_VIDEO_WORKER_URL?.trim()),
-    notes: 'واجهة توسعة مستقبلية لمحرك فيديو سحابي خارجي؛ غير مفعلة محلياً في بيئة CPU الحالية.',
+    notes: 'واجهة توسعة لمحرك فيديو سحابي خارجي عبر EXTERNAL_VIDEO_WORKER_URL؛ غير مفعلة محلياً في بيئة CPU الحالية.',
   },
 ];
+
+export async function checkExternalAnimationWorkersHealth(): Promise<
+  ExternalWorkerHealthStatus[]
+> {
+  const results: ExternalWorkerHealthStatus[] = [];
+  for (const adapter of EXTERNAL_ANIMATION_ADAPTERS) {
+    const rawUrl = process.env[adapter.envKey]?.trim();
+    if (!rawUrl) {
+      results.push({
+        id: adapter.id,
+        name: adapter.name,
+        available: false,
+        reachable: false,
+        status: 'unconfigured',
+        notes: adapter.notes,
+      });
+      continue;
+    }
+
+    const validation = validateExternalHttpUrl(rawUrl, { allowLoopback: true });
+    if (!validation.valid) {
+      results.push({
+        id: adapter.id,
+        name: adapter.name,
+        available: true,
+        reachable: false,
+        status: 'invalid_url',
+        notes: `${validation.reason || 'عنوان URL غير صالح'} (${adapter.notes})`,
+      });
+      continue;
+    }
+
+    const startedAt = Date.now();
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 1500);
+    try {
+      const target =
+        adapter.id === 'animatediff-comfyui'
+          ? new URL('/system_stats', rawUrl).toString()
+          : new URL('/health', rawUrl).toString();
+      const resp = await fetch(target, {
+        method: 'GET',
+        signal: controller.signal,
+      });
+      const latencyMs = Date.now() - startedAt;
+      results.push({
+        id: adapter.id,
+        name: adapter.name,
+        available: true,
+        reachable: resp.ok,
+        status: resp.ok ? 'online' : 'unreachable',
+        latencyMs,
+        notes: resp.ok
+          ? `الخادم متصل ويستجيب (${resp.status}) خلال ${latencyMs}ms.`
+          : `الخادم أعاد الحالة HTTP ${resp.status}.`,
+      });
+    } catch {
+      results.push({
+        id: adapter.id,
+        name: adapter.name,
+        available: true,
+        reachable: false,
+        status: 'unreachable',
+        latencyMs: Date.now() - startedAt,
+        notes: 'العنوان مضبوط لكن تعذر الوصول إلى خدمة العقدة الخارجية (مهلة الاتصال 1.5ث).',
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return results;
+}
 
 export function checkVideoCapabilities(): {
   ffmpegAvailable: boolean;
@@ -110,6 +195,21 @@ export function checkVideoCapabilities(): {
       available: a.isAvailable(),
       notes: a.notes,
     })),
+  };
+}
+
+export async function checkVideoCapabilitiesWithHealth() {
+  const base = checkVideoCapabilities();
+  const externalWorkersHealth = await checkExternalAnimationWorkersHealth();
+  const neuralVideoReady = externalWorkersHealth.some((w) => w.reachable);
+  const honestNote = neuralVideoReady
+    ? 'عقدة التحريك العصبي الخارجية متصلة وجاهزة، مع إبقاء محرك Animatic MP4 المحلي متاحاً.'
+    : 'وضع التصيير الحالي هو Animatic MP4 عبر FFmpeg (تحريك كاميرا وصور ثابتة ومزامنة صوت وترجمة). التحريك العصبي الكامل يتطلب توصيل خادم GPU خارجي (COMFYUI_API_URL أو EXTERNAL_VIDEO_WORKER_URL).';
+  return {
+    ...base,
+    neuralVideoReady,
+    honestNote,
+    externalWorkersHealth,
   };
 }
 

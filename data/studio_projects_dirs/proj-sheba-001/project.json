@@ -1,0 +1,1442 @@
+{
+  "id": "proj-sheba-001",
+  "version": "HIKAYA-STUDIO-GOOGLE-V5",
+  "title": "عاصفة سبأ: خرائط الزمن",
+  "japaneseTitle": "サバの嵐：時の地図",
+  "genre": "مغامرة تاريخية وغموض",
+  "premise": "في جنوب غرب شبه الجزيرة العربية، يكتشف رسّام خرائط شاب ومؤرخة آثار بوابة زمنية تحت أنقاض سد مأرب القديم تقودهم لكشف أسرار مملكة سبأ المفقودة.",
+  "mainPlot": "ينطلق زيد وليلى في رحلة عبر طرق التجارة القديمة لحماية أرشيف الخرائط الحية من عصابة تحاول تغيير مجرى التاريخ الجغرافي للمنطقة.",
+  "subPlots": [
+    "استعادة ثقة ليلى بأبحاث والدها المفقود حول سد مأرب.",
+    "فك رموز اللغة المسندية المنقوشة على الإسطرلاب النحاسي."
+  ],
+  "themes": [
+    "الأمانة التاريخية",
+    "ارتباط الجغرافيا بالحضارة",
+    "قوة المعرفة الموثقة"
+  ],
+  "world": {
+    "worldName": "أرض سبأ وطرق البخور",
+    "era": "تاريخ قديم موازٍ (القرن السابع قبل الميلاد ممزوجاً بعناصر أنمي)",
+    "geography": "جنوب غرب شبه الجزيرة العربية، تحيط بها المرتفعات وسد مأرب وبحر العرب.",
+    "history": "ازدهرت مملكة سبأ بالتجارة والزراعة بفضل هندسة السدود، وترك ملوكها نقوشاً دقيقة.",
+    "internalRules": [
+      "لا تعمل الخرائط الأثرية إلا في الأماكن الحقيقية الموثقة جغرافياً.",
+      "كل تدخل زمني يترك أثراً على تضاريس السد ولا يُمحى.",
+      "أي معلومة تاريخية غير موثقة تفقد النقش بريقه الذهبي."
+    ],
+    "factions": [
+      "حراس الأرشيف السبئي",
+      "نقابة الظلال الجغرافية"
+    ],
+    "locations": [
+      {
+        "id": "loc-marib-dam",
+        "name": "أنقاض سد مأرب العظيم",
+        "type": "معلم تاريخي",
+        "description": "جدران حجرية شامخة تتخللها قنوات مائية ومجسمات هندسية مضيئة عند الغروب.",
+        "lightingMood": "شفق ذهبي مع ظلال زرقاء عميقة",
+        "atmosphereColor": "#1E3A5F"
+      },
+      {
+        "id": "loc-archive-hall",
+        "name": "قاعة الخرائط السفلية",
+        "type": "مكتبة أثرية",
+        "description": "قبة حجرية محفورة في الجبل تتدلى منها خرائط نحاسية مضاءة بنور أزرق كهربائي.",
+        "lightingMood": "إضاءة زرقاء باردة مع انعكاس ذهبي",
+        "atmosphereColor": "#0A1628"
+      }
+    ]
+  },
+  "characters": [
+    {
+      "id": "char-zaid",
+      "name": "زيد المأربي",
+      "japaneseName": "ザイド",
+      "role": "protagonist",
+      "narrativeAge": "19 سنة",
+      "appearance": "شاب طويل القامة ذو بنية رياضية ووشاح صحراوي أزرق.",
+      "face": "ملامح حادة وعينان تلمعان بالفضول العلمي.",
+      "eyeColor": "أزرق كهربائي",
+      "hair": "شعر أسود فاحم متوسط الطول متطاير مع الرياح",
+      "outfit": "سترة رحّالة داكنة مطرزة بخيوط ذهبية وحقيبة خرائط جلدية",
+      "relativeHeight": "176 سم",
+      "voiceProfile": {
+        "gender": "male",
+        "geminiVoiceName": "Charon",
+        "tone": "حازمة ومتأملة",
+        "pitchStyle": "صوت شاب واثق مع حدة درامية عند المواجهة"
+      },
+      "personality": "فضولي، دقيق الملاحظة، يرفض اختلاق أي معلومة دون دليل.",
+      "backstory": "تدرّب على رسم الخرائط منذ طفولته في حاضرة مأرب.",
+      "skills": [
+        "قراءة الخرائط النجمية",
+        "رسم التضاريس",
+        "تحليل النقوش"
+      ],
+      "knownFacts": [
+        "تقع اليمن في جنوب غرب شبه الجزيرة العربية."
+      ],
+      "participatedEvents": [
+        "اكتشاف بوابة السد"
+      ],
+      "evolutionNotes": [
+        "بدأ متردداً ثم أدرك مسؤوليته تجاه الأرشيف."
+      ],
+      "relationships": [
+        {
+          "targetCharacterId": "char-layla",
+          "targetName": "ليلى الحميرية",
+          "relation": "شريكة البحث",
+          "trustLevel": 85,
+          "notes": "تعتمد عليه في قراءة التضاريس ويعتمد عليها في فك النقوش."
+        }
+      ],
+      "referenceSheet": {
+        "frontPoseDesc": "وقفة أمامية واثقة ممسكاً بإسطرلاب نحاسي مضيء",
+        "sidePoseDesc": "منظور جانبي يوضح حقيبة الخرائط والوشاح الأزرق",
+        "backPoseDesc": "منظور خلفي يكشف نقش الشمس الذهبية على ظهر السترة",
+        "expressions": [
+          "محايد",
+          "تركيز",
+          "دهشة",
+          "غضب",
+          "ابتسامة هادئة"
+        ],
+        "palette": {
+          "primary": "#0EA5E9",
+          "secondary": "#111827",
+          "hair": "#090D16",
+          "eyes": "#38BDF8",
+          "skin": "#ECC4A3",
+          "accent": "#D4AF37"
+        }
+      }
+    },
+    {
+      "id": "char-layla",
+      "name": "ليلى الحميرية",
+      "japaneseName": "レイラ",
+      "role": "supporting",
+      "narrativeAge": "20 سنة",
+      "appearance": "باحثة شابة ذات حضور هادئ ورداء أكاديمي داكن مزين بحواف ذهبية.",
+      "face": "وجه بيضاوي ونظرة تحليلية دقيقة.",
+      "eyeColor": "عسلي ذهبي",
+      "hair": "شعر بني داكن مربوط بضفيرة جانبية مع مشبك نحاسي",
+      "outfit": "عباءة باحثين كحلية مع قفازات مخطوطات وحزام أدوات",
+      "relativeHeight": "166 سم",
+      "voiceProfile": {
+        "gender": "female",
+        "geminiVoiceName": "Kore",
+        "tone": "ذكية وحادة وسريعة البديهة",
+        "pitchStyle": "نبرة أنمي أنثوية واضحة ومعبّرة"
+      },
+      "personality": "منهجية، حذرة، وتتحقق من كل رواية قبل تصديقها.",
+      "backstory": "مؤرخة متخصصة في ممالك جنوب الجزيرة العربية.",
+      "skills": [
+        "قراءة خط المسند",
+        "نقد المصادر التاريخية",
+        "الملاحة"
+      ],
+      "knownFacts": [
+        "كانت سبأ مملكة قديمة في جنوب الجزيرة العربية."
+      ],
+      "participatedEvents": [
+        "اكتشاف بوابة السد"
+      ],
+      "evolutionNotes": [],
+      "relationships": [
+        {
+          "targetCharacterId": "char-zaid",
+          "targetName": "زيد المأربي",
+          "relation": "زميلة ميدانية",
+          "trustLevel": 85,
+          "notes": "شراكة علمية قوية."
+        }
+      ],
+      "referenceSheet": {
+        "frontPoseDesc": "وقفة أمامية تحمل لوح نقش مضيء",
+        "sidePoseDesc": "منظور جانبي يُبرز الضفيرة والمشبك الذهبي",
+        "backPoseDesc": "منظور خلفي لعباءة الباحثين الكحلية",
+        "expressions": [
+          "محايد",
+          "حذر",
+          "فرح",
+          "توتر",
+          "حسم"
+        ],
+        "palette": {
+          "primary": "#1E293B",
+          "secondary": "#0F172A",
+          "hair": "#3E2723",
+          "eyes": "#F59E0B",
+          "skin": "#F3D2B8",
+          "accent": "#D4AF37"
+        }
+      }
+    }
+  ],
+  "continuity": {
+    "timeline": [
+      {
+        "id": "tl-scene-1",
+        "order": 1,
+        "episodeNumber": 1,
+        "sceneNumber": 1,
+        "title": "النداء عند بوابات مأرب",
+        "description": "وصول زيد وليلى إلى بقايا سد مأرب عند الغروب واكتشاف الختم المضيء.",
+        "involvedCharacterIds": [
+          "char-zaid",
+          "char-layla"
+        ],
+        "locationName": "أنقاض سد مأرب العظيم",
+        "factsEstablished": [
+          "الختم السبئي يستجيب للإسطرلاب النحاسي"
+        ],
+        "dependencies": []
+      },
+      {
+        "id": "tl-scene-2",
+        "order": 2,
+        "episodeNumber": 1,
+        "sceneNumber": 2,
+        "title": "انفتاح قاعة الخرائط",
+        "description": "هبوط الشخصيتين إلى القاعة السفلية ومشاهدة الخريطة الحية لشبه الجزيرة العربية.",
+        "involvedCharacterIds": [
+          "char-zaid",
+          "char-layla"
+        ],
+        "locationName": "قاعة الخرائط السفلية",
+        "factsEstablished": [
+          "القاعة تحفظ خرائط طرق التجارة القديمة"
+        ],
+        "dependencies": [
+          "tl-scene-1"
+        ]
+      }
+    ],
+    "characterKnowledge": {
+      "char-zaid": [
+        "تقع اليمن في جنوب غرب شبه الجزيرة العربية."
+      ],
+      "char-layla": [
+        "كانت سبأ مملكة قديمة في جنوب الجزيرة العربية."
+      ]
+    },
+    "sceneHistory": [
+      {
+        "sceneId": "scene-sheba-1",
+        "episodeNumber": 1,
+        "summary": "وصول زيد وليلى إلى أنقاض سد مأرب واكتشاف توهج الختم القديم."
+      },
+      {
+        "sceneId": "scene-sheba-2",
+        "episodeNumber": 1,
+        "summary": "دخول قاعة الخرائط السفلية وظهور مخطوطة سبأ."
+      }
+    ],
+    "locationHistory": [
+      {
+        "locationName": "أنقاض سد مأرب العظيم",
+        "episodeNumber": 1,
+        "sceneNumber": 1
+      },
+      {
+        "locationName": "قاعة الخرائط السفلية",
+        "episodeNumber": 1,
+        "sceneNumber": 2
+      }
+    ],
+    "eventDependencies": [
+      {
+        "eventId": "tl-scene-2",
+        "dependsOnEventId": "tl-scene-1"
+      }
+    ],
+    "relationshipChanges": [],
+    "storyFacts": [
+      {
+        "id": "fact-yem-001",
+        "fact": "تقع اليمن في جنوب غرب شبه الجزيرة العربية.",
+        "verifiedByHikaya": false
+      },
+      {
+        "id": "fact-yem-002",
+        "fact": "كانت سبأ مملكة قديمة في جنوب الجزيرة العربية.",
+        "verifiedByHikaya": false
+      }
+    ]
+  },
+  "episodes": [
+    {
+      "id": "ep-sheba-1",
+      "seasonNumber": 1,
+      "episodeNumber": 1,
+      "title": "الحلقة الأولى: صدى السد القديم",
+      "synopsis": "يلتقي زيد وليلى عند أنقاض سد مأرب لاختبار إسطرلاب غامض، فيفتحان بوابة قاعة الخرائط السفلية.",
+      "status": "scripted",
+      "scenes": [
+        {
+          "id": "scene-sheba-1",
+          "sceneNumber": 1,
+          "title": "بوابة الشفق فوق سد مأرب",
+          "locationId": "loc-marib-dam",
+          "locationName": "أنقاض سد مأرب العظيم",
+          "timeOfDay": "dusk",
+          "summary": "يقف زيد أمام النقوش الحجرية للسد بينما تحذر ليلى من تفاعل الختم المائي.",
+          "presentCharacterIds": [
+            "char-zaid",
+            "char-layla"
+          ],
+          "requiredKnowledgeFacts": [
+            "تقع اليمن في جنوب غرب شبه الجزيرة العربية."
+          ],
+          "revealedFacts": [
+            "الختم السبئي يستجيب للإسطرلاب النحاسي"
+          ],
+          "sfx": [
+            "desert_wind",
+            "stone_rumble"
+          ],
+          "bgmTrack": "desert_wind",
+          "status": "ready",
+          "shots": [
+            {
+              "id": "shot-1-1",
+              "shotNumber": 1,
+              "shotType": "wide",
+              "cameraMovement": "pan-right",
+              "lighting": "أشعة غروب ذهبية تخترق غبار الصحراء مع تدرج أزرق في السماء",
+              "backgroundDesc": "جدران سد مأرب الضخمة الممتدة عبر الوادي الصخري",
+              "characterActions": "زيد يرفع الإسطرلاب النحاسي نحو الحجر المنقوش",
+              "facialExpression": "دهشة وتركيز",
+              "sfx": "هبوب رياح صحراوية عميقة",
+              "bgmMood": "غموض ومهابة تاريخية",
+              "durationSec": 4.5,
+              "transition": "fade",
+              "imagePrompt": "Anime wide shot of ancient Marib Dam ruins at golden dusk, young cartographer Zaid holding glowing brass astrolabe, dramatic cel shading, deep blue sky"
+            },
+            {
+              "id": "shot-1-2",
+              "shotNumber": 2,
+              "shotType": "close-up",
+              "cameraMovement": "zoom-in",
+              "lighting": "وميض أزرق كهربائي ينعكس من النقش على وجه ليلى",
+              "backgroundDesc": "بوابة حجرية تتوهج خطوطها باللون الأزرق",
+              "characterActions": "ليلى تشير نحو الشعار المضيء محذّرة",
+              "facialExpression": "حذر وتوتر",
+              "sfx": "رنين بلوري معدني متصاعد",
+              "bgmMood": "تصاعد توتر",
+              "durationSec": 4,
+              "transition": "cut",
+              "imagePrompt": "Anime close-up of Layla with amber eyes illuminated by glowing electric blue ancient Sabaean crest, dramatic shadows"
+            }
+          ],
+          "dialogues": [
+            {
+              "id": "dlg-1-1",
+              "characterId": "char-zaid",
+              "characterName": "زيد المأربي",
+              "japaneseText": "これが古のサバ王国の地図か…風の中に秘密が眠っている。",
+              "romaji": "Kore ga inishie no Saba oukoku no chizu ka... kaze no naka ni himitsu ga nemutte iru.",
+              "arabicSubtitle": "أهذه خريطة مملكة سبأ القديمة؟ ثمة سرٌّ يغفو داخل هذه الرياح.",
+              "englishSubtitle": "Is this the map of the ancient Kingdom of Sheba? A secret sleeps within this wind.",
+              "emotion": "neutral",
+              "durationSec": 4.5,
+              "visemes": [
+                {
+                  "timeMs": 0,
+                  "durationMs": 78,
+                  "viseme": "O",
+                  "openness": 0.8,
+                  "emotion": "neutral"
+                },
+                {
+                  "timeMs": 78,
+                  "durationMs": 78,
+                  "viseme": "E",
+                  "openness": 0.65,
+                  "emotion": "neutral"
+                },
+                {
+                  "timeMs": 156,
+                  "durationMs": 78,
+                  "viseme": "REST",
+                  "openness": 0,
+                  "emotion": "neutral"
+                },
+                {
+                  "timeMs": 234,
+                  "durationMs": 78,
+                  "viseme": "A",
+                  "openness": 0.95,
+                  "emotion": "neutral"
+                },
+                {
+                  "timeMs": 312,
+                  "durationMs": 78,
+                  "viseme": "REST",
+                  "openness": 0,
+                  "emotion": "neutral"
+                },
+                {
+                  "timeMs": 390,
+                  "durationMs": 78,
+                  "viseme": "I",
+                  "openness": 0.4,
+                  "emotion": "neutral"
+                },
+                {
+                  "timeMs": 468,
+                  "durationMs": 78,
+                  "viseme": "I",
+                  "openness": 0.4,
+                  "emotion": "neutral"
+                },
+                {
+                  "timeMs": 546,
+                  "durationMs": 78,
+                  "viseme": "I",
+                  "openness": 0.4,
+                  "emotion": "neutral"
+                },
+                {
+                  "timeMs": 624,
+                  "durationMs": 78,
+                  "viseme": "E",
+                  "openness": 0.65,
+                  "emotion": "neutral"
+                },
+                {
+                  "timeMs": 702,
+                  "durationMs": 78,
+                  "viseme": "REST",
+                  "openness": 0,
+                  "emotion": "neutral"
+                },
+                {
+                  "timeMs": 780,
+                  "durationMs": 78,
+                  "viseme": "O",
+                  "openness": 0.8,
+                  "emotion": "neutral"
+                },
+                {
+                  "timeMs": 858,
+                  "durationMs": 78,
+                  "viseme": "REST",
+                  "openness": 0,
+                  "emotion": "neutral"
+                },
+                {
+                  "timeMs": 936,
+                  "durationMs": 78,
+                  "viseme": "A",
+                  "openness": 0.95,
+                  "emotion": "neutral"
+                },
+                {
+                  "timeMs": 1014,
+                  "durationMs": 78,
+                  "viseme": "M",
+                  "openness": 0.08,
+                  "emotion": "neutral"
+                },
+                {
+                  "timeMs": 1092,
+                  "durationMs": 78,
+                  "viseme": "A",
+                  "openness": 0.95,
+                  "emotion": "neutral"
+                },
+                {
+                  "timeMs": 1170,
+                  "durationMs": 78,
+                  "viseme": "REST",
+                  "openness": 0,
+                  "emotion": "neutral"
+                },
+                {
+                  "timeMs": 1248,
+                  "durationMs": 78,
+                  "viseme": "O",
+                  "openness": 0.8,
+                  "emotion": "neutral"
+                },
+                {
+                  "timeMs": 1326,
+                  "durationMs": 78,
+                  "viseme": "U",
+                  "openness": 0.35,
+                  "emotion": "neutral"
+                },
+                {
+                  "timeMs": 1404,
+                  "durationMs": 78,
+                  "viseme": "O",
+                  "openness": 0.8,
+                  "emotion": "neutral"
+                },
+                {
+                  "timeMs": 1482,
+                  "durationMs": 78,
+                  "viseme": "U",
+                  "openness": 0.35,
+                  "emotion": "neutral"
+                },
+                {
+                  "timeMs": 1560,
+                  "durationMs": 78,
+                  "viseme": "REST",
+                  "openness": 0,
+                  "emotion": "neutral"
+                },
+                {
+                  "timeMs": 1638,
+                  "durationMs": 78,
+                  "viseme": "O",
+                  "openness": 0.8,
+                  "emotion": "neutral"
+                },
+                {
+                  "timeMs": 1716,
+                  "durationMs": 78,
+                  "viseme": "REST",
+                  "openness": 0,
+                  "emotion": "neutral"
+                },
+                {
+                  "timeMs": 1794,
+                  "durationMs": 78,
+                  "viseme": "I",
+                  "openness": 0.4,
+                  "emotion": "neutral"
+                },
+                {
+                  "timeMs": 1872,
+                  "durationMs": 78,
+                  "viseme": "U",
+                  "openness": 0.35,
+                  "emotion": "neutral"
+                },
+                {
+                  "timeMs": 1950,
+                  "durationMs": 78,
+                  "viseme": "REST",
+                  "openness": 0,
+                  "emotion": "neutral"
+                },
+                {
+                  "timeMs": 2028,
+                  "durationMs": 78,
+                  "viseme": "A",
+                  "openness": 0.95,
+                  "emotion": "neutral"
+                },
+                {
+                  "timeMs": 2106,
+                  "durationMs": 78,
+                  "viseme": "REST",
+                  "openness": 0,
+                  "emotion": "neutral"
+                },
+                {
+                  "timeMs": 2184,
+                  "durationMs": 78,
+                  "viseme": "REST",
+                  "openness": 0,
+                  "emotion": "neutral"
+                },
+                {
+                  "timeMs": 2262,
+                  "durationMs": 78,
+                  "viseme": "REST",
+                  "openness": 0,
+                  "emotion": "neutral"
+                },
+                {
+                  "timeMs": 2340,
+                  "durationMs": 78,
+                  "viseme": "REST",
+                  "openness": 0,
+                  "emotion": "neutral"
+                },
+                {
+                  "timeMs": 2418,
+                  "durationMs": 78,
+                  "viseme": "A",
+                  "openness": 0.95,
+                  "emotion": "neutral"
+                },
+                {
+                  "timeMs": 2496,
+                  "durationMs": 78,
+                  "viseme": "E",
+                  "openness": 0.65,
+                  "emotion": "neutral"
+                },
+                {
+                  "timeMs": 2574,
+                  "durationMs": 78,
+                  "viseme": "REST",
+                  "openness": 0,
+                  "emotion": "neutral"
+                },
+                {
+                  "timeMs": 2652,
+                  "durationMs": 78,
+                  "viseme": "O",
+                  "openness": 0.8,
+                  "emotion": "neutral"
+                },
+                {
+                  "timeMs": 2730,
+                  "durationMs": 78,
+                  "viseme": "REST",
+                  "openness": 0,
+                  "emotion": "neutral"
+                },
+                {
+                  "timeMs": 2808,
+                  "durationMs": 78,
+                  "viseme": "A",
+                  "openness": 0.95,
+                  "emotion": "neutral"
+                },
+                {
+                  "timeMs": 2886,
+                  "durationMs": 78,
+                  "viseme": "A",
+                  "openness": 0.95,
+                  "emotion": "neutral"
+                },
+                {
+                  "timeMs": 2964,
+                  "durationMs": 78,
+                  "viseme": "REST",
+                  "openness": 0,
+                  "emotion": "neutral"
+                },
+                {
+                  "timeMs": 3042,
+                  "durationMs": 78,
+                  "viseme": "I",
+                  "openness": 0.4,
+                  "emotion": "neutral"
+                },
+                {
+                  "timeMs": 3120,
+                  "durationMs": 78,
+                  "viseme": "REST",
+                  "openness": 0,
+                  "emotion": "neutral"
+                },
+                {
+                  "timeMs": 3198,
+                  "durationMs": 78,
+                  "viseme": "I",
+                  "openness": 0.4,
+                  "emotion": "neutral"
+                },
+                {
+                  "timeMs": 3276,
+                  "durationMs": 78,
+                  "viseme": "M",
+                  "openness": 0.08,
+                  "emotion": "neutral"
+                },
+                {
+                  "timeMs": 3354,
+                  "durationMs": 78,
+                  "viseme": "I",
+                  "openness": 0.4,
+                  "emotion": "neutral"
+                },
+                {
+                  "timeMs": 3432,
+                  "durationMs": 78,
+                  "viseme": "U",
+                  "openness": 0.35,
+                  "emotion": "neutral"
+                },
+                {
+                  "timeMs": 3510,
+                  "durationMs": 78,
+                  "viseme": "REST",
+                  "openness": 0,
+                  "emotion": "neutral"
+                },
+                {
+                  "timeMs": 3588,
+                  "durationMs": 78,
+                  "viseme": "A",
+                  "openness": 0.95,
+                  "emotion": "neutral"
+                },
+                {
+                  "timeMs": 3666,
+                  "durationMs": 78,
+                  "viseme": "REST",
+                  "openness": 0,
+                  "emotion": "neutral"
+                },
+                {
+                  "timeMs": 3744,
+                  "durationMs": 78,
+                  "viseme": "E",
+                  "openness": 0.65,
+                  "emotion": "neutral"
+                },
+                {
+                  "timeMs": 3822,
+                  "durationMs": 78,
+                  "viseme": "M",
+                  "openness": 0.08,
+                  "emotion": "neutral"
+                },
+                {
+                  "timeMs": 3900,
+                  "durationMs": 78,
+                  "viseme": "U",
+                  "openness": 0.35,
+                  "emotion": "neutral"
+                },
+                {
+                  "timeMs": 3978,
+                  "durationMs": 78,
+                  "viseme": "E",
+                  "openness": 0.65,
+                  "emotion": "neutral"
+                },
+                {
+                  "timeMs": 4056,
+                  "durationMs": 78,
+                  "viseme": "REST",
+                  "openness": 0,
+                  "emotion": "neutral"
+                },
+                {
+                  "timeMs": 4134,
+                  "durationMs": 78,
+                  "viseme": "I",
+                  "openness": 0.4,
+                  "emotion": "neutral"
+                },
+                {
+                  "timeMs": 4212,
+                  "durationMs": 78,
+                  "viseme": "U",
+                  "openness": 0.35,
+                  "emotion": "neutral"
+                },
+                {
+                  "timeMs": 4290,
+                  "durationMs": 78,
+                  "viseme": "REST",
+                  "openness": 0,
+                  "emotion": "neutral"
+                },
+                {
+                  "timeMs": 4368,
+                  "durationMs": 78,
+                  "viseme": "REST",
+                  "openness": 0,
+                  "emotion": "neutral"
+                }
+              ]
+            },
+            {
+              "id": "dlg-1-2",
+              "characterId": "char-layla",
+              "characterName": "ليلى الحميرية",
+              "japaneseText": "気をつけて、ザイド！水門の紋章が反応しているわ！",
+              "romaji": "Ki o tsukete, Zaido! Suimon no monshou ga hannou shite iru wa!",
+              "arabicSubtitle": "انتبه يا زيد! شعار البوابة المائية بدأ يتفاعل!",
+              "englishSubtitle": "Watch out, Zaid! The sluice gate crest is reacting!",
+              "emotion": "fear",
+              "durationSec": 4,
+              "visemes": [
+                {
+                  "timeMs": 0,
+                  "durationMs": 102,
+                  "viseme": "I",
+                  "openness": 0.4,
+                  "emotion": "fear"
+                },
+                {
+                  "timeMs": 102,
+                  "durationMs": 102,
+                  "viseme": "REST",
+                  "openness": 0,
+                  "emotion": "fear"
+                },
+                {
+                  "timeMs": 204,
+                  "durationMs": 102,
+                  "viseme": "O",
+                  "openness": 0.8,
+                  "emotion": "fear"
+                },
+                {
+                  "timeMs": 306,
+                  "durationMs": 102,
+                  "viseme": "REST",
+                  "openness": 0,
+                  "emotion": "fear"
+                },
+                {
+                  "timeMs": 408,
+                  "durationMs": 102,
+                  "viseme": "U",
+                  "openness": 0.35,
+                  "emotion": "fear"
+                },
+                {
+                  "timeMs": 510,
+                  "durationMs": 102,
+                  "viseme": "E",
+                  "openness": 0.65,
+                  "emotion": "fear"
+                },
+                {
+                  "timeMs": 612,
+                  "durationMs": 102,
+                  "viseme": "E",
+                  "openness": 0.65,
+                  "emotion": "fear"
+                },
+                {
+                  "timeMs": 714,
+                  "durationMs": 102,
+                  "viseme": "REST",
+                  "openness": 0,
+                  "emotion": "fear"
+                },
+                {
+                  "timeMs": 816,
+                  "durationMs": 102,
+                  "viseme": "REST",
+                  "openness": 0,
+                  "emotion": "fear"
+                },
+                {
+                  "timeMs": 918,
+                  "durationMs": 102,
+                  "viseme": "A",
+                  "openness": 0.95,
+                  "emotion": "fear"
+                },
+                {
+                  "timeMs": 1020,
+                  "durationMs": 102,
+                  "viseme": "I",
+                  "openness": 0.4,
+                  "emotion": "fear"
+                },
+                {
+                  "timeMs": 1122,
+                  "durationMs": 102,
+                  "viseme": "O",
+                  "openness": 0.8,
+                  "emotion": "fear"
+                },
+                {
+                  "timeMs": 1224,
+                  "durationMs": 102,
+                  "viseme": "REST",
+                  "openness": 0,
+                  "emotion": "fear"
+                },
+                {
+                  "timeMs": 1326,
+                  "durationMs": 102,
+                  "viseme": "U",
+                  "openness": 0.35,
+                  "emotion": "fear"
+                },
+                {
+                  "timeMs": 1428,
+                  "durationMs": 102,
+                  "viseme": "I",
+                  "openness": 0.4,
+                  "emotion": "fear"
+                },
+                {
+                  "timeMs": 1530,
+                  "durationMs": 102,
+                  "viseme": "M",
+                  "openness": 0.08,
+                  "emotion": "fear"
+                },
+                {
+                  "timeMs": 1632,
+                  "durationMs": 102,
+                  "viseme": "O",
+                  "openness": 0.8,
+                  "emotion": "fear"
+                },
+                {
+                  "timeMs": 1734,
+                  "durationMs": 102,
+                  "viseme": "REST",
+                  "openness": 0,
+                  "emotion": "fear"
+                },
+                {
+                  "timeMs": 1836,
+                  "durationMs": 102,
+                  "viseme": "O",
+                  "openness": 0.8,
+                  "emotion": "fear"
+                },
+                {
+                  "timeMs": 1938,
+                  "durationMs": 102,
+                  "viseme": "REST",
+                  "openness": 0,
+                  "emotion": "fear"
+                },
+                {
+                  "timeMs": 2040,
+                  "durationMs": 102,
+                  "viseme": "M",
+                  "openness": 0.08,
+                  "emotion": "fear"
+                },
+                {
+                  "timeMs": 2142,
+                  "durationMs": 102,
+                  "viseme": "O",
+                  "openness": 0.8,
+                  "emotion": "fear"
+                },
+                {
+                  "timeMs": 2244,
+                  "durationMs": 102,
+                  "viseme": "O",
+                  "openness": 0.8,
+                  "emotion": "fear"
+                },
+                {
+                  "timeMs": 2346,
+                  "durationMs": 102,
+                  "viseme": "U",
+                  "openness": 0.35,
+                  "emotion": "fear"
+                },
+                {
+                  "timeMs": 2448,
+                  "durationMs": 102,
+                  "viseme": "REST",
+                  "openness": 0,
+                  "emotion": "fear"
+                },
+                {
+                  "timeMs": 2550,
+                  "durationMs": 102,
+                  "viseme": "A",
+                  "openness": 0.95,
+                  "emotion": "fear"
+                },
+                {
+                  "timeMs": 2652,
+                  "durationMs": 102,
+                  "viseme": "REST",
+                  "openness": 0,
+                  "emotion": "fear"
+                },
+                {
+                  "timeMs": 2754,
+                  "durationMs": 102,
+                  "viseme": "A",
+                  "openness": 0.95,
+                  "emotion": "fear"
+                },
+                {
+                  "timeMs": 2856,
+                  "durationMs": 102,
+                  "viseme": "O",
+                  "openness": 0.8,
+                  "emotion": "fear"
+                },
+                {
+                  "timeMs": 2958,
+                  "durationMs": 102,
+                  "viseme": "U",
+                  "openness": 0.35,
+                  "emotion": "fear"
+                },
+                {
+                  "timeMs": 3060,
+                  "durationMs": 102,
+                  "viseme": "REST",
+                  "openness": 0,
+                  "emotion": "fear"
+                },
+                {
+                  "timeMs": 3162,
+                  "durationMs": 102,
+                  "viseme": "I",
+                  "openness": 0.4,
+                  "emotion": "fear"
+                },
+                {
+                  "timeMs": 3264,
+                  "durationMs": 102,
+                  "viseme": "E",
+                  "openness": 0.65,
+                  "emotion": "fear"
+                },
+                {
+                  "timeMs": 3366,
+                  "durationMs": 102,
+                  "viseme": "REST",
+                  "openness": 0,
+                  "emotion": "fear"
+                },
+                {
+                  "timeMs": 3468,
+                  "durationMs": 102,
+                  "viseme": "I",
+                  "openness": 0.4,
+                  "emotion": "fear"
+                },
+                {
+                  "timeMs": 3570,
+                  "durationMs": 102,
+                  "viseme": "U",
+                  "openness": 0.35,
+                  "emotion": "fear"
+                },
+                {
+                  "timeMs": 3672,
+                  "durationMs": 102,
+                  "viseme": "REST",
+                  "openness": 0,
+                  "emotion": "fear"
+                },
+                {
+                  "timeMs": 3774,
+                  "durationMs": 102,
+                  "viseme": "A",
+                  "openness": 0.95,
+                  "emotion": "fear"
+                },
+                {
+                  "timeMs": 3876,
+                  "durationMs": 102,
+                  "viseme": "REST",
+                  "openness": 0,
+                  "emotion": "fear"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "scene-sheba-2",
+          "sceneNumber": 2,
+          "title": "قاعة الخرائط الحية",
+          "locationId": "loc-archive-hall",
+          "locationName": "قاعة الخرائط السفلية",
+          "timeOfDay": "night",
+          "summary": "يدخلان القاعة السفلية المضاءة بخطوط زرقاء وذهبية وتظهر خريطة مملكة سبأ.",
+          "presentCharacterIds": [
+            "char-zaid",
+            "char-layla"
+          ],
+          "requiredKnowledgeFacts": [
+            "الختم السبئي يستجيب للإسطرلاب النحاسي"
+          ],
+          "revealedFacts": [
+            "القاعة تحفظ خرائط طرق التجارة القديمة"
+          ],
+          "sfx": [
+            "echo_footsteps",
+            "crystal_hum"
+          ],
+          "bgmTrack": "mystery_ambience",
+          "status": "ready",
+          "shots": [
+            {
+              "id": "shot-2-1",
+              "shotNumber": 1,
+              "shotType": "medium",
+              "cameraMovement": "zoom-out",
+              "lighting": "هالة خرائط ثلاثية الأبعاد باللونين الأزرق والذهبي",
+              "backgroundDesc": "قاعة حجرية دائرية مليئة بالمخطوطات والرموز الجغرافية",
+              "characterActions": "زيد وليلى يتأملان المجسم الخرائطي المعلق في الهواء",
+              "facialExpression": "انبهار وإصرار",
+              "sfx": "همس طاقة هادئ مع صدى خطوات",
+              "bgmMood": "سحر الاكتشاف",
+              "durationSec": 5,
+              "transition": "dissolve",
+              "imagePrompt": "Anime medium shot inside dark subterranean chamber with holographic gold and electric blue map of Arabian Peninsula, Zaid and Layla looking in awe"
+            }
+          ],
+          "dialogues": [
+            {
+              "id": "dlg-2-1",
+              "characterId": "char-zaid",
+              "characterName": "زيد المأربي",
+              "japaneseText": "歴史を偽ることはできない。真実は必ず大地が覚えている。",
+              "romaji": "Rekishi o itsuwaru koto wa dekinai. Shinjitsu wa kanarazu daichi ga oboete iru.",
+              "arabicSubtitle": "لا يمكن تزييف التاريخ؛ فالأرض نفسها تحفظ الحقيقة دائماً.",
+              "englishSubtitle": "History cannot be forged; the earth itself always remembers the truth.",
+              "emotion": "happy",
+              "durationSec": 5,
+              "visemes": [
+                {
+                  "timeMs": 0,
+                  "durationMs": 102,
+                  "viseme": "E",
+                  "openness": 0.65,
+                  "emotion": "happy"
+                },
+                {
+                  "timeMs": 102,
+                  "durationMs": 102,
+                  "viseme": "I",
+                  "openness": 0.4,
+                  "emotion": "happy"
+                },
+                {
+                  "timeMs": 204,
+                  "durationMs": 102,
+                  "viseme": "I",
+                  "openness": 0.4,
+                  "emotion": "happy"
+                },
+                {
+                  "timeMs": 306,
+                  "durationMs": 102,
+                  "viseme": "REST",
+                  "openness": 0,
+                  "emotion": "happy"
+                },
+                {
+                  "timeMs": 408,
+                  "durationMs": 102,
+                  "viseme": "O",
+                  "openness": 0.8,
+                  "emotion": "happy"
+                },
+                {
+                  "timeMs": 510,
+                  "durationMs": 102,
+                  "viseme": "REST",
+                  "openness": 0,
+                  "emotion": "happy"
+                },
+                {
+                  "timeMs": 612,
+                  "durationMs": 102,
+                  "viseme": "I",
+                  "openness": 0.4,
+                  "emotion": "happy"
+                },
+                {
+                  "timeMs": 714,
+                  "durationMs": 102,
+                  "viseme": "U",
+                  "openness": 0.35,
+                  "emotion": "happy"
+                },
+                {
+                  "timeMs": 816,
+                  "durationMs": 102,
+                  "viseme": "A",
+                  "openness": 0.95,
+                  "emotion": "happy"
+                },
+                {
+                  "timeMs": 918,
+                  "durationMs": 102,
+                  "viseme": "U",
+                  "openness": 0.35,
+                  "emotion": "happy"
+                },
+                {
+                  "timeMs": 1020,
+                  "durationMs": 102,
+                  "viseme": "REST",
+                  "openness": 0,
+                  "emotion": "happy"
+                },
+                {
+                  "timeMs": 1122,
+                  "durationMs": 102,
+                  "viseme": "O",
+                  "openness": 0.8,
+                  "emotion": "happy"
+                },
+                {
+                  "timeMs": 1224,
+                  "durationMs": 102,
+                  "viseme": "O",
+                  "openness": 0.8,
+                  "emotion": "happy"
+                },
+                {
+                  "timeMs": 1326,
+                  "durationMs": 102,
+                  "viseme": "REST",
+                  "openness": 0,
+                  "emotion": "happy"
+                },
+                {
+                  "timeMs": 1428,
+                  "durationMs": 102,
+                  "viseme": "A",
+                  "openness": 0.95,
+                  "emotion": "happy"
+                },
+                {
+                  "timeMs": 1530,
+                  "durationMs": 102,
+                  "viseme": "REST",
+                  "openness": 0,
+                  "emotion": "happy"
+                },
+                {
+                  "timeMs": 1632,
+                  "durationMs": 102,
+                  "viseme": "E",
+                  "openness": 0.65,
+                  "emotion": "happy"
+                },
+                {
+                  "timeMs": 1734,
+                  "durationMs": 102,
+                  "viseme": "I",
+                  "openness": 0.4,
+                  "emotion": "happy"
+                },
+                {
+                  "timeMs": 1836,
+                  "durationMs": 102,
+                  "viseme": "A",
+                  "openness": 0.95,
+                  "emotion": "happy"
+                },
+                {
+                  "timeMs": 1938,
+                  "durationMs": 102,
+                  "viseme": "I",
+                  "openness": 0.4,
+                  "emotion": "happy"
+                },
+                {
+                  "timeMs": 2040,
+                  "durationMs": 102,
+                  "viseme": "REST",
+                  "openness": 0,
+                  "emotion": "happy"
+                },
+                {
+                  "timeMs": 2142,
+                  "durationMs": 102,
+                  "viseme": "REST",
+                  "openness": 0,
+                  "emotion": "happy"
+                },
+                {
+                  "timeMs": 2244,
+                  "durationMs": 102,
+                  "viseme": "I",
+                  "openness": 0.4,
+                  "emotion": "happy"
+                },
+                {
+                  "timeMs": 2346,
+                  "durationMs": 102,
+                  "viseme": "I",
+                  "openness": 0.4,
+                  "emotion": "happy"
+                },
+                {
+                  "timeMs": 2448,
+                  "durationMs": 102,
+                  "viseme": "U",
+                  "openness": 0.35,
+                  "emotion": "happy"
+                },
+                {
+                  "timeMs": 2550,
+                  "durationMs": 102,
+                  "viseme": "REST",
+                  "openness": 0,
+                  "emotion": "happy"
+                },
+                {
+                  "timeMs": 2652,
+                  "durationMs": 102,
+                  "viseme": "A",
+                  "openness": 0.95,
+                  "emotion": "happy"
+                },
+                {
+                  "timeMs": 2754,
+                  "durationMs": 102,
+                  "viseme": "REST",
+                  "openness": 0,
+                  "emotion": "happy"
+                },
+                {
+                  "timeMs": 2856,
+                  "durationMs": 102,
+                  "viseme": "A",
+                  "openness": 0.95,
+                  "emotion": "happy"
+                },
+                {
+                  "timeMs": 2958,
+                  "durationMs": 102,
+                  "viseme": "A",
+                  "openness": 0.95,
+                  "emotion": "happy"
+                },
+                {
+                  "timeMs": 3060,
+                  "durationMs": 102,
+                  "viseme": "A",
+                  "openness": 0.95,
+                  "emotion": "happy"
+                },
+                {
+                  "timeMs": 3162,
+                  "durationMs": 102,
+                  "viseme": "U",
+                  "openness": 0.35,
+                  "emotion": "happy"
+                },
+                {
+                  "timeMs": 3264,
+                  "durationMs": 102,
+                  "viseme": "REST",
+                  "openness": 0,
+                  "emotion": "happy"
+                },
+                {
+                  "timeMs": 3366,
+                  "durationMs": 102,
+                  "viseme": "A",
+                  "openness": 0.95,
+                  "emotion": "happy"
+                },
+                {
+                  "timeMs": 3468,
+                  "durationMs": 102,
+                  "viseme": "I",
+                  "openness": 0.4,
+                  "emotion": "happy"
+                },
+                {
+                  "timeMs": 3570,
+                  "durationMs": 102,
+                  "viseme": "I",
+                  "openness": 0.4,
+                  "emotion": "happy"
+                },
+                {
+                  "timeMs": 3672,
+                  "durationMs": 102,
+                  "viseme": "REST",
+                  "openness": 0,
+                  "emotion": "happy"
+                },
+                {
+                  "timeMs": 3774,
+                  "durationMs": 102,
+                  "viseme": "A",
+                  "openness": 0.95,
+                  "emotion": "happy"
+                },
+                {
+                  "timeMs": 3876,
+                  "durationMs": 102,
+                  "viseme": "REST",
+                  "openness": 0,
+                  "emotion": "happy"
+                },
+                {
+                  "timeMs": 3978,
+                  "durationMs": 102,
+                  "viseme": "O",
+                  "openness": 0.8,
+                  "emotion": "happy"
+                },
+                {
+                  "timeMs": 4080,
+                  "durationMs": 102,
+                  "viseme": "M",
+                  "openness": 0.08,
+                  "emotion": "happy"
+                },
+                {
+                  "timeMs": 4182,
+                  "durationMs": 102,
+                  "viseme": "O",
+                  "openness": 0.8,
+                  "emotion": "happy"
+                },
+                {
+                  "timeMs": 4284,
+                  "durationMs": 102,
+                  "viseme": "E",
+                  "openness": 0.65,
+                  "emotion": "happy"
+                },
+                {
+                  "timeMs": 4386,
+                  "durationMs": 102,
+                  "viseme": "E",
+                  "openness": 0.65,
+                  "emotion": "happy"
+                },
+                {
+                  "timeMs": 4488,
+                  "durationMs": 102,
+                  "viseme": "REST",
+                  "openness": 0,
+                  "emotion": "happy"
+                },
+                {
+                  "timeMs": 4590,
+                  "durationMs": 102,
+                  "viseme": "I",
+                  "openness": 0.4,
+                  "emotion": "happy"
+                },
+                {
+                  "timeMs": 4692,
+                  "durationMs": 102,
+                  "viseme": "U",
+                  "openness": 0.35,
+                  "emotion": "happy"
+                },
+                {
+                  "timeMs": 4794,
+                  "durationMs": 102,
+                  "viseme": "REST",
+                  "openness": 0,
+                  "emotion": "happy"
+                },
+                {
+                  "timeMs": 4896,
+                  "durationMs": 102,
+                  "viseme": "REST",
+                  "openness": 0,
+                  "emotion": "happy"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "createdAt": "2026-11-28T12:00:00.000Z",
+  "updatedAt": "2026-11-28T12:00:00.000Z",
+  "ownerWorkspaceId": "default-workspace"
+}

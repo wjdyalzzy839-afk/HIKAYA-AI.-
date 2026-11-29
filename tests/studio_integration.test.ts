@@ -18,17 +18,39 @@ import {
   runUnifiedAI,
   type ProviderExecutorFn,
 } from '../src/studio/aiRouter.ts';
+import { reviewProjectArtDirection } from '../src/studio/artDirector.ts';
 import { ContinuityEngine } from '../src/studio/continuityEngine.ts';
 import { getEnvConfig, getSafeEnvStatus } from '../src/studio/envConfig.ts';
-import { createProjectBundleZip } from '../src/studio/exportEngine.ts';
+import {
+  buildEncryptedBackupEnvelope,
+  buildExportManifest,
+  createProjectBundleZip,
+  decryptAndVerifyBackupEnvelope,
+} from '../src/studio/exportEngine.ts';
 import { classifyGeminiError } from '../src/studio/geminiClient.ts';
 import { generateStudioImageAsset } from '../src/studio/imageEngine.ts';
-import { generateVisemeTimeline } from '../src/studio/lipSyncEngine.ts';
+import {
+  generateVisemeAnalysis,
+  generateVisemeTimeline,
+} from '../src/studio/lipSyncEngine.ts';
+import {
+  getLocalModelStatus,
+  prepareTrainingPlan,
+  runLocalModelInference,
+} from '../src/studio/localModelBridge.ts';
 import { formatOpenAIError } from '../src/studio/openaiClient.ts';
 import { executeResumableAnimePipeline } from '../src/studio/pipelineOrchestrator.ts';
 import { ProjectStore } from '../src/studio/projectStore.ts';
 import { ProviderVaultManager } from '../src/studio/providerVault.ts';
 import { QualityControlEngine } from '../src/studio/qcEngine.ts';
+import { reviewEpisodeScript } from '../src/studio/scriptReviewer.ts';
+import {
+  canAccessProject,
+  SecurityAuditLogger,
+  StudioAdminAuthManager,
+  validateExternalHttpUrl,
+  validateUploadedBackupPayload,
+} from '../src/studio/securityMiddleware.ts';
 import {
   GENERATED_VIDEOS_DIR,
   probeVideoFile,
@@ -40,7 +62,11 @@ const TEMP_FILES = [
   path.resolve('data/studio_projects_test.json'),
   path.resolve('data/.hikaya_vault_test.enc.json'),
   path.resolve('data/studio_providers_state_test.json'),
+  path.resolve('data/studio_projects_test_meta.db'),
+  path.resolve('data/security_audit_test.jsonl'),
+  path.resolve('data/.hikaya_admin_auth_test.json'),
 ];
+const TEMP_DIRS = [path.resolve('data/studio_projects_test_dirs')];
 const CREATED_TEST_VIDEOS: string[] = [];
 
 function walkFiles(dir: string): string[] {
@@ -139,32 +165,61 @@ test('Environment config sets safe defaults for Gemini and OpenAI only and never
   assert.equal('appSessionSecret' in safeStatus, false);
 });
 
-test('ProviderVaultManager encrypts keys with AES-256-GCM, masks summaries, reloads, and deletes cleanly', () => {
-  for (const f of TEMP_FILES.slice(1)) {
+test('ProviderVaultManager uses safe ephemeral mode without HIKAYA_VAULT_KEY and AES-256-GCM persistence with HIKAYA_VAULT_KEY', () => {
+  for (const f of [TEMP_FILES[1], TEMP_FILES[2]]) {
     if (fs.existsSync(f)) fs.unlinkSync(f);
   }
-  const vault = new ProviderVaultManager(TEMP_FILES[1], TEMP_FILES[2]);
-  const sampleOpenAIKey = 'sk-proj-test-secret-key-987654';
-  const summary = vault.setProviderKey('openai', sampleOpenAIKey);
+  const savedVaultKey = process.env.HIKAYA_VAULT_KEY;
+  delete process.env.HIKAYA_VAULT_KEY;
 
-  assert.equal(summary.configured, true);
-  assert.equal(summary.keySource, 'vault');
-  assert.equal(summary.maskedKey, 'sk-p••••7654');
-  assert.equal(JSON.stringify(summary).includes(sampleOpenAIKey), false);
+  try {
+    // 1) Without HIKAYA_VAULT_KEY -> memory_ephemeral with explicit warning & no disk secret persistence
+    const ephVault = new ProviderVaultManager(TEMP_FILES[1], TEMP_FILES[2]);
+    const sampleOpenAIKey = 'sk-proj-test-secret-key-987654';
+    const ephSummary = ephVault.setProviderKey('openai', sampleOpenAIKey);
 
-  const vaultFileText = fs.readFileSync(TEMP_FILES[1], 'utf-8');
-  assert.equal(vaultFileText.includes(sampleOpenAIKey), false);
+    assert.equal(ephSummary.configured, true);
+    assert.equal(ephSummary.keySource, 'memory_ephemeral');
+    assert.ok(ephSummary.ephemeralWarning && ephSummary.ephemeralWarning.length > 10);
+    assert.equal(ephSummary.maskedKey, 'sk-p••••7654');
+    assert.equal(JSON.stringify(ephSummary).includes(sampleOpenAIKey), false);
+    assert.equal(ephVault.getResolvedApiKey('openai').key, sampleOpenAIKey);
+    assert.throws(
+      () => ephVault.setProviderKey('openai', sampleOpenAIKey, { requirePersistent: true }),
+      /HIKAYA_VAULT_KEY/,
+    );
 
-  const reloaded = new ProviderVaultManager(TEMP_FILES[1], TEMP_FILES[2]);
-  assert.equal(reloaded.getResolvedApiKey('openai').key, sampleOpenAIKey);
-  assert.equal(reloaded.getProviderSummary('openai').maskedKey, 'sk-p••••7654');
-  assert.deepEqual(
-    reloaded.listProviderSummaries().map((p) => p.id),
-    ['gemini', 'openai'],
-  );
+    // 2) With persistent HIKAYA_VAULT_KEY (>=32 chars) -> encrypted AES-256-GCM vault file + reload
+    process.env.HIKAYA_VAULT_KEY = 'hikaya-unit-test-vault-key-32-bytes-min-2026';
+    for (const f of [TEMP_FILES[1], TEMP_FILES[2]]) {
+      if (fs.existsSync(f)) fs.unlinkSync(f);
+    }
+    const vault = new ProviderVaultManager(TEMP_FILES[1], TEMP_FILES[2]);
+    const summary = vault.setProviderKey('openai', sampleOpenAIKey);
 
-  const afterDelete = reloaded.deleteProviderKey('openai');
-  assert.equal(afterDelete.maskedKey, null);
+    assert.equal(summary.configured, true);
+    assert.equal(summary.keySource, 'vault');
+    assert.equal(summary.ephemeralWarning, null);
+    assert.equal(summary.maskedKey, 'sk-p••••7654');
+    assert.equal(JSON.stringify(summary).includes(sampleOpenAIKey), false);
+
+    const vaultFileText = fs.readFileSync(TEMP_FILES[1], 'utf-8');
+    assert.equal(vaultFileText.includes(sampleOpenAIKey), false);
+
+    const reloaded = new ProviderVaultManager(TEMP_FILES[1], TEMP_FILES[2]);
+    assert.equal(reloaded.getResolvedApiKey('openai').key, sampleOpenAIKey);
+    assert.equal(reloaded.getProviderSummary('openai').maskedKey, 'sk-p••••7654');
+    assert.deepEqual(
+      reloaded.listProviderSummaries().map((p) => p.id),
+      ['gemini', 'openai'],
+    );
+
+    const afterDelete = reloaded.deleteProviderKey('openai');
+    assert.equal(afterDelete.maskedKey, null);
+  } finally {
+    if (savedVaultKey !== undefined) process.env.HIKAYA_VAULT_KEY = savedVaultKey;
+    else delete process.env.HIKAYA_VAULT_KEY;
+  }
 });
 
 test('Unified AI Router error classification handles Gemini & OpenAI missing keys, invalid keys, billing, and rate limits', async () => {
@@ -413,19 +468,25 @@ test('Real FFmpeg VideoEngine renders single-scene MP4 and full-episode MP4 with
   assert.equal(epProbe.hasAudioTrack, true);
   assert.ok(epProbe.durationSec > sceneProbe.durationSec);
 
-  // 3) QC engine checks (13 checks) verify rendered files on disk and detect missing asset URLs
+  // 3) QC engine checks (15 checks) verify rendered files on disk, timing integrity, and detect missing asset URLs
   episode.renderedVideos = [sceneVideo, episodeVideo];
   const search = new KnowledgeSearch(path.resolve('data/knowledge.json'));
   const continuity = new ContinuityEngine(search);
   const qc = new QualityControlEngine(continuity);
   const report = qc.evaluateEpisode(project, episode);
-  assert.equal(report.checks.length, 13);
+  assert.equal(report.checks.length, 15);
   assert.equal(report.checks.find((c) => c.code === 'QC-12')?.passed, true);
+  assert.equal(report.checks.find((c) => c.code === 'QC-15')?.passed, true);
 
   const brokenEp = structuredClone(episode);
   brokenEp.scenes[0].shots[0].generatedImageUrl = '/api/media/images/does_not_exist_999.png';
+  brokenEp.scenes[0].dialogues[0].durationSec = -2;
   const brokenReport = qc.evaluateEpisode(project, brokenEp);
-  assert.equal(brokenReport.checks.find((c) => c.code === 'QC-12')?.passed, false);
+  const qc12 = brokenReport.checks.find((c) => c.code === 'QC-12');
+  const qc06 = brokenReport.checks.find((c) => c.code === 'QC-06');
+  assert.equal(qc12?.passed, false);
+  assert.ok(Array.isArray(qc12?.suggestions) && qc12.suggestions.length > 0);
+  assert.equal(qc06?.passed, false);
 
   // 4) ZIP export bundles scripts, trilingual SRTs, and rendered MP4s
   const zipBuf = await createProjectBundleZip(project);
@@ -585,10 +646,174 @@ test('Resumable 15-stage Anime Pipeline pauses on failure, supports stage retry/
   }
 });
 
+test('Arabic + Japanese phoneme-estimated LipSync detects script and yields honest mode metadata', () => {
+  const arRes = generateVisemeAnalysis('أين تقع مملكة سبأ يا ليلى؟', 4, 'neutral');
+  assert.equal(arRes.mode, 'phoneme_estimated');
+  assert.equal(arRes.detectedScript, 'arabic');
+  assert.ok(arRes.visemes.length >= 4);
+  assert.ok(arRes.accuracyNote.includes('تقديرية'));
+
+  const jaRes = generateVisemeAnalysis('これがサバ王国の地図か', 3.5, 'shout');
+  assert.equal(jaRes.mode, 'phoneme_estimated');
+  assert.equal(jaRes.detectedScript, 'japanese');
+  assert.ok(jaRes.visemes.length >= 4);
+});
+
+test('AI Art Director and AI Script Reviewer perform non-destructive project & episode reviews', async () => {
+  const store = new ProjectStore(TEMP_FILES[0]);
+  const project = store.listProjects()[0];
+  assert.ok(project);
+  const beforeJson = JSON.stringify(project);
+
+  const artReview = await reviewProjectArtDirection(project, { includeAiCritique: false });
+  assert.equal(artReview.nonDestructive, true);
+  assert.equal(artReview.projectId, project.id);
+  assert.ok(artReview.visualScore >= 20 && artReview.visualScore <= 100);
+  assert.ok(artReview.colorHarmonyNotes.length >= 1);
+
+  const scriptReview = await reviewEpisodeScript(project, project.episodes[0], {
+    includeAiCritique: false,
+  });
+  assert.equal(scriptReview.nonDestructive, true);
+  assert.equal(scriptReview.episodeId, project.episodes[0].id);
+  assert.ok(scriptReview.scriptScore >= 25 && scriptReview.scriptScore <= 100);
+  assert.ok(scriptReview.pacingSummary.length > 10);
+
+  // Confirm neither review mutated the project object
+  assert.equal(JSON.stringify(project), beforeJson);
+});
+
+test('LocalModelBridge inspects hikaya_model.pt read-only, infers safely, and gates retraining behind approval', () => {
+  const status = getLocalModelStatus();
+  assert.equal(status.modelFileExists, true);
+  assert.equal(status.tokenizerExists, true);
+  assert.equal(status.weightsProtected, true);
+  assert.ok(status.vocabSize > 10);
+  assert.ok(status.modelSizeBytes > 1000);
+
+  const infer = runLocalModelInference('أين تقع اليمن؟');
+  assert.ok(infer.tokens.length >= 2);
+  assert.ok(infer.tokenIds.length >= 2);
+  assert.ok(infer.outputText.length > 5);
+
+  const blockedPlan = prepareTrainingPlan({ approved: false, epochs: 2 });
+  assert.equal(blockedPlan.allowed, false);
+  assert.equal(blockedPlan.requiresApproval, true);
+  assert.equal(blockedPlan.executed, false);
+});
+
+test('Encrypted Backup V2 AES-256-GCM + SHA-256 verification rejects wrong passphrases and tampering, and ExportManifest checksums bundle', () => {
+  const store = new ProjectStore(TEMP_FILES[0]);
+  const project = store.listProjects()[0];
+  assert.ok(project);
+
+  const manifest = buildExportManifest(project, []);
+  assert.equal(manifest.qcBlocked, false);
+  assert.ok(manifest.totalFiles >= 8);
+  assert.ok(manifest.entries.every((e) => e.sha256.length === 64));
+
+  const enc = buildEncryptedBackupEnvelope(project, 'ShebaSecret#2026');
+  assert.equal(enc.format, 'HIKAYA-ENCRYPTED-BACKUP-V2');
+  assert.equal(enc.cipher, 'aes-256-gcm');
+  assert.equal(enc.secretsExcluded, true);
+  assert.equal(enc.ciphertext.includes(project.title), false);
+
+  const restored = decryptAndVerifyBackupEnvelope(enc, 'ShebaSecret#2026');
+  assert.equal(restored.encrypted, true);
+  assert.equal(restored.project.id, project.id);
+
+  assert.throws(() => decryptAndVerifyBackupEnvelope(enc, 'WrongPass#999'), /كلمة المرور|فك تشفير/);
+
+  const tampered = { ...enc, ciphertext: `${enc.ciphertext.slice(0, -4)}AAAA` };
+  assert.throws(() => decryptAndVerifyBackupEnvelope(tampered, 'ShebaSecret#2026'), /فك تشفير|SHA-256/);
+});
+
+test('Security guards block SSRF private/loopback IPs, isolate workspaces, scrub audit logs, and revoke tokens', () => {
+  assert.equal(validateExternalHttpUrl('http://127.0.0.1:8188').valid, false);
+  assert.equal(validateExternalHttpUrl('http://169.254.169.254/latest/meta-data').valid, false);
+  assert.equal(validateExternalHttpUrl('http://10.0.0.5:8000').valid, false);
+  assert.equal(validateExternalHttpUrl('http://localhost:8080').valid, false);
+  assert.equal(validateExternalHttpUrl('ftp://example.com').valid, false);
+  assert.equal(validateExternalHttpUrl('https://gpu.example-studio.com/worker').valid, true);
+
+  assert.equal(canAccessProject('ws-alpha', { isAdmin: false, workspaceId: 'ws-alpha' }), true);
+  assert.equal(canAccessProject('ws-alpha', { isAdmin: false, workspaceId: 'ws-beta' }), false);
+  assert.equal(canAccessProject('ws-alpha', { isAdmin: true, workspaceId: 'ws-beta' }), true);
+
+  assert.equal(validateUploadedBackupPayload({ format: 'UNKNOWN' }).valid, false);
+  assert.equal(validateUploadedBackupPayload({ format: 'HIKAYA-ENCRYPTED-BACKUP-V2' }).valid, true);
+
+  const logger = new SecurityAuditLogger(TEMP_FILES[4]);
+  const ev = logger.record({
+    action: 'test_scrub',
+    outcome: 'allowed',
+    actor: 'admin',
+    details: 'Checking metadata scrubbing',
+    meta: { provider: 'openai', apiKey: 'sk-must-not-appear', secretToken: 'tok-hidden' },
+  });
+  assert.equal(JSON.stringify(ev).includes('sk-must-not-appear'), false);
+  assert.equal(JSON.stringify(ev).includes('tok-hidden'), false);
+
+  const authMgr = new StudioAdminAuthManager(TEMP_FILES[5]);
+  const tok = authMgr.claimFirstAdmin('AdminPass#2026');
+  assert.equal(authMgr.verifyToken(tok).valid, true);
+  authMgr.revokeToken(tok);
+  assert.equal(authMgr.verifyToken(tok).valid, false);
+});
+
+test('ProjectStore organizes per-project dirs, imports legacy JSON, and Pipeline honors pre-execution budget limit', async () => {
+  for (const f of [TEMP_FILES[1], TEMP_FILES[2]]) {
+    if (fs.existsSync(f)) fs.unlinkSync(f);
+  }
+  const store = new ProjectStore(TEMP_FILES[0]);
+  const starter = store.listProjects()[0];
+  assert.ok(fs.existsSync(path.join(store.getOrganizedProjectDir(starter.id), 'project.json')));
+
+  const imported = store.importLegacyProject(
+    { id: 'proj-legacy-v1', title: 'أسطورة ذمار القديمة', genre: 'دراما تاريخية' },
+    'ws-custom',
+  );
+  assert.equal(imported.ownerWorkspaceId, 'ws-custom');
+  assert.equal(store.listProjects('ws-other', false).some((p) => p.id === imported.id), false);
+  assert.equal(store.listProjects('ws-custom', false).some((p) => p.id === imported.id), true);
+
+  const vault = new ProviderVaultManager(TEMP_FILES[1], TEMP_FILES[2]);
+  vault.recordUsageEvent({
+    provider: 'openai',
+    operation: 'image',
+    model: 'gpt-image-1',
+    projectId: imported.id,
+    success: true,
+  });
+  imported.budgetConfig = {
+    maxEstimatedUsd: 0.01,
+    warnAtRatio: 0.8,
+    blockWhenExceeded: true,
+  };
+
+  let executorCalls = 0;
+  const blockedRun = await executeResumableAnimePipeline(imported, undefined, {
+    vault,
+    renderVideo: false,
+    executor: async (pid, _req, model) => {
+      executorCalls += 1;
+      return { provider: pid, ok: true, model, text: 'should not run', latencyMs: 1 };
+    },
+  });
+  assert.equal(executorCalls, 0);
+  assert.equal(blockedRun.status, 'paused');
+  assert.equal(blockedRun.stages[0].errorCategory, 'budget_exceeded');
+});
+
 after(() => {
   for (const file of [...TEMP_FILES, ...CREATED_TEST_VIDEOS]) {
     if (fs.existsSync(file)) {
       fs.unlinkSync(file);
+    }
+  }
+  for (const dir of TEMP_DIRS) {
+    if (fs.existsSync(dir)) {
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   }
 });

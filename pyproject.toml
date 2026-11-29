@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hikaya-ai"
+version = "0.5.0"
+description = "HIKAYA AI STUDIO - Arabic Knowledge & Anime Production Studio"
+requires-python = ">=3.10"
+dependencies = [
+  "torch>=2.1.0",
+]
+
+[project.optional-dependencies]
+test = [
+  "pytest>=8.0.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]

@@ -459,6 +459,7 @@ export interface QCCheckItem {
   score: number;
   details: string;
   affectedSceneIds: string[];
+  suggestions?: string[];
 }
 
 export interface QCReport {
@@ -532,6 +533,7 @@ export interface ProjectRevisionEntry {
 
 export interface AnimeProject {
   id: string;
+  ownerWorkspaceId?: string;
   version: string;
   title: string;
   japaneseTitle: string;
@@ -560,6 +562,121 @@ export interface ProjectBackupEnvelope {
   project: AnimeProject;
 }
 
+export interface EncryptedProjectBackupEnvelope {
+  format: 'HIKAYA-ENCRYPTED-BACKUP-V2';
+  cipher: 'aes-256-gcm';
+  kdf: 'scrypt';
+  exportedAt: string;
+  secretsExcluded: true;
+  projectId: string;
+  sha256: string;
+  salt: string;
+  iv: string;
+  tag: string;
+  ciphertext: string;
+}
+
+export interface ExportManifestEntry {
+  path: string;
+  kind: 'json' | 'subtitle' | 'image' | 'audio' | 'video' | 'report';
+  sizeBytes: number;
+  sha256: string;
+}
+
+export interface ExportManifestReport {
+  projectId: string;
+  generatedAt: string;
+  totalFiles: number;
+  totalBytes: number;
+  qcBlocked: boolean;
+  blockingFailures: string[];
+  entries: ExportManifestEntry[];
+}
+
+export interface ArtDirectorFinding {
+  severity: 'info' | 'warning' | 'critical';
+  targetType: 'character' | 'location' | 'shot' | 'palette';
+  targetId: string;
+  message: string;
+  recommendation: string;
+}
+
+export interface ArtDirectorReview {
+  projectId: string;
+  episodeId?: string;
+  reviewedAt: string;
+  visualScore: number;
+  nonDestructive: true;
+  mode: 'local_deterministic' | 'hybrid_ai';
+  usedProvider?: ManagedProviderId | 'local';
+  findings: ArtDirectorFinding[];
+  colorHarmonyNotes: string[];
+  recommendations: string[];
+  aiCritique?: string;
+}
+
+export interface ScriptReviewFinding {
+  severity: 'info' | 'warning' | 'critical';
+  category: 'continuity' | 'pacing' | 'dialogue' | 'character_arc' | 'subtitles';
+  sceneId?: string;
+  message: string;
+  recommendation: string;
+}
+
+export interface ScriptReviewReport {
+  projectId: string;
+  episodeId: string;
+  reviewedAt: string;
+  scriptScore: number;
+  nonDestructive: true;
+  mode: 'local_deterministic' | 'hybrid_ai';
+  usedProvider?: ManagedProviderId | 'local';
+  strengths: string[];
+  issues: ScriptReviewFinding[];
+  pacingSummary: string;
+  recommendations: string[];
+  aiCritique?: string;
+}
+
+export interface LocalModelStatus {
+  modelFileExists: boolean;
+  modelFilePath: string;
+  modelSizeBytes: number;
+  modelSha256: string | null;
+  tokenizerExists: boolean;
+  vocabSize: number;
+  trainingLinesCount: number;
+  pythonAvailable: boolean;
+  pythonVersion: string | null;
+  torchAvailable: boolean;
+  torchVersion: string | null;
+  inferenceMode: 'pytorch_runtime' | 'local_retrieval_and_tokenizer_fallback';
+  weightsProtected: true;
+}
+
+export interface LocalModelInferenceResult {
+  prompt: string;
+  tokens: string[];
+  tokenIds: number[];
+  mode: 'pytorch_runtime' | 'local_retrieval_and_tokenizer_fallback';
+  torchAvailable: boolean;
+  outputText: string;
+  knowledgeHits: { id: string; fact: string; status: string; score: number }[];
+  warning?: string;
+}
+
+export interface SecurityAuditEvent {
+  id: string;
+  timestamp: string;
+  action: string;
+  outcome: 'allowed' | 'denied' | 'warning';
+  actor: string;
+  workspaceId?: string;
+  targetId?: string;
+  details: string;
+  meta?: Record<string, string | number | boolean>;
+}
+
 export interface AuditModuleInfo {
   path: string;
   category: 'original_python' | 'original_data' | 'original_weights' | 'migrated_ts' | 'new_v5_studio';
@@ -584,4 +701,28 @@ export interface Phase1AuditReport {
     externalOrPaidModelsNeeded: string[];
   };
   modules: AuditModuleInfo[];
+}
+
+export interface VideoCapabilities {
+  ffmpegAvailable: boolean;
+  ffmpegVersion: string | null;
+  ffprobeAvailable: boolean;
+  imageMagickAvailable: boolean;
+  codecs: { libx264: boolean; aac: boolean };
+  subtitlesFilterAvailable: boolean;
+  arabicFontAvailable: boolean;
+  arabicFontPath: string | null;
+  renderKind: 'animatic';
+  neuralVideoReady: boolean;
+  honestNote: string;
+  externalAnimationAdapters: { id: string; name: string; available: boolean; notes: string }[];
+  externalWorkersHealth: {
+    id: string;
+    name: string;
+    available: boolean;
+    reachable: boolean;
+    status: 'unconfigured' | 'online' | 'unreachable' | 'invalid_url';
+    latencyMs?: number;
+    notes: string;
+  }[];
 }

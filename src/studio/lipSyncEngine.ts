@@ -84,6 +84,63 @@ const VOWEL_MAP: Record<string, VisemeFrame['viseme']> = {
   m: 'M',
   b: 'M',
   p: 'M',
+  n: 'E',
+  r: 'E',
+  s: 'E',
+  t: 'E',
+  k: 'E',
+  g: 'E',
+  z: 'E',
+  d: 'E',
+  j: 'E',
+  h: 'A',
+  w: 'U',
+  y: 'I',
+  // Arabic letters & long vowels & diacritics -> Phoneme Viseme Estimation
+  ا: 'A',
+  أ: 'A',
+  إ: 'A',
+  آ: 'A',
+  ء: 'A',
+  ة: 'A',
+  ع: 'A',
+  غ: 'A',
+  ح: 'A',
+  ه: 'A',
+  خ: 'A',
+  ق: 'O',
+  ك: 'E',
+  ي: 'I',
+  ى: 'I',
+  ئ: 'I',
+  ج: 'I',
+  ش: 'I',
+  و: 'U',
+  ؤ: 'U',
+  ب: 'M',
+  م: 'M',
+  ف: 'M',
+  ت: 'E',
+  ث: 'E',
+  د: 'E',
+  ذ: 'E',
+  ر: 'E',
+  ز: 'E',
+  س: 'E',
+  ص: 'O',
+  ض: 'O',
+  ط: 'O',
+  ظ: 'O',
+  ل: 'E',
+  ن: 'E',
+  // Arabic Tashkeel (diacritics)
+  '\u064E': 'A', // Fatha
+  '\u064B': 'A', // Fathatan
+  '\u0650': 'I', // Kasra
+  '\u064D': 'I', // Kasratan
+  '\u064F': 'U', // Damma
+  '\u064C': 'U', // Dammatan
+  '\u0652': 'REST', // Sukun
 };
 
 const OPENNESS_BY_VISEME: Record<VisemeFrame['viseme'], number> = {
@@ -96,19 +153,35 @@ const OPENNESS_BY_VISEME: Record<VisemeFrame['viseme'], number> = {
   REST: 0.0,
 };
 
+export function detectLipSyncScript(text: string): 'arabic' | 'japanese' | 'romaji_or_latin' {
+  if (/[\u0600-\u06FF]/.test(text)) return 'arabic';
+  if (/[\u3040-\u30FF\u4E00-\u9FAF]/.test(text)) return 'japanese';
+  return 'romaji_or_latin';
+}
+
 export function generateVisemeTimeline(
-  japaneseOrRomaji: string,
+  textOrRomaji: string,
   durationSec: number,
   emotion = 'neutral',
 ): VisemeFrame[] {
-  const source = (japaneseOrRomaji || '').trim().toLowerCase();
+  const source = (textOrRomaji || '').trim().toLowerCase();
   const totalMs = Math.max(800, Math.round(durationSec * 1000));
   const tokens: VisemeFrame['viseme'][] = [];
 
   for (const ch of source) {
     if (ch in VOWEL_MAP) {
       tokens.push(VOWEL_MAP[ch]);
-    } else if (ch === ' ' || ch === '、' || ch === '。' || ch === ',' || ch === '.') {
+    } else if (
+      ch === ' ' ||
+      ch === '、' ||
+      ch === '。' ||
+      ch === '،' ||
+      ch === '؛' ||
+      ch === ',' ||
+      ch === '.' ||
+      ch === '؟' ||
+      ch === '!'
+    ) {
       tokens.push('REST');
     }
   }
@@ -119,14 +192,44 @@ export function generateVisemeTimeline(
     tokens.push('REST');
   }
 
-  const stepMs = Math.max(60, Math.floor(totalMs / tokens.length));
-  const emotionBoost = emotion === 'shout' || emotion === 'angry' ? 1.15 : emotion === 'whisper' ? 0.55 : 1;
+  // Collapse adjacent identical RESTs to keep timeline clean
+  const normalized: VisemeFrame['viseme'][] = [];
+  for (const tok of tokens) {
+    if (tok === 'REST' && normalized[normalized.length - 1] === 'REST') {
+      continue;
+    }
+    normalized.push(tok);
+  }
 
-  return tokens.map((viseme, idx) => ({
+  const stepMs = Math.max(60, Math.floor(totalMs / Math.max(1, normalized.length)));
+  const emotionBoost =
+    emotion === 'shout' || emotion === 'angry' ? 1.15 : emotion === 'whisper' ? 0.55 : 1;
+
+  return normalized.map((viseme, idx) => ({
     timeMs: idx * stepMs,
     durationMs: stepMs,
     viseme,
     openness: Math.min(1, Math.round(OPENNESS_BY_VISEME[viseme] * emotionBoost * 100) / 100),
     emotion,
   }));
+}
+
+export function generateVisemeAnalysis(
+  textOrRomaji: string,
+  durationSec: number,
+  emotion = 'neutral',
+): {
+  visemes: VisemeFrame[];
+  mode: 'phoneme_estimated';
+  detectedScript: 'arabic' | 'japanese' | 'romaji_or_latin';
+  accuracyNote: string;
+} {
+  const detectedScript = detectLipSyncScript(textOrRomaji || '');
+  return {
+    visemes: generateVisemeTimeline(textOrRomaji, durationSec, emotion),
+    mode: 'phoneme_estimated',
+    detectedScript,
+    accuracyNote:
+      'مزامنة شفاه تقديرية مبنية على تحليل الحروف والصوائت/الفونيمات (وليست محاذاة صوتية Acoustic Wav2Lip).',
+  };
 }

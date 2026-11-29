@@ -22,6 +22,7 @@ import { CharacterSheetSVG } from './CharacterSheetSVG.tsx';
 interface AudioPostProps {
   project: AnimeProject;
   activeEpisode: Episode;
+  adminToken?: string | null;
   onSaveProject: (updated: AnimeProject) => Promise<void>;
   onRefreshProject: (updated: AnimeProject) => void;
 }
@@ -29,6 +30,7 @@ interface AudioPostProps {
 export const VoiceStudioView: React.FC<AudioPostProps> = ({
   project,
   activeEpisode,
+  adminToken,
   onRefreshProject,
 }) => {
   const [loadingLineId, setLoadingLineId] = useState<string | null>(null);
@@ -40,11 +42,13 @@ export const VoiceStudioView: React.FC<AudioPostProps> = ({
     setLoadingLineId(dialogueId);
     setError(null);
     try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (adminToken) headers.Authorization = `Bearer ${adminToken}`;
       const res = await fetch(
         `/api/studio/projects/${project.id}/episodes/${activeEpisode.id}/tts`,
         {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers,
           body: JSON.stringify({ sceneId, dialogueId, language, preferredProvider }),
         },
       );
@@ -182,6 +186,11 @@ export const AudioStudioView: React.FC<{ project: AnimeProject; activeEpisode: E
   const [playingTrack, setPlayingTrack] = useState<BgmTrackId | null>(null);
   const [testText, setTestText] = useState('Kore ga inishie no Saba oukoku no chizu ka');
   const [visemes, setVisemes] = useState<VisemeFrame[]>([]);
+  const [lipMeta, setLipMeta] = useState<{
+    detectedScript?: string;
+    mode?: string;
+    honestNote?: string;
+  } | null>(null);
   const [activeVisemeIdx, setActiveVisemeIdx] = useState(0);
 
   useEffect(() => {
@@ -203,6 +212,11 @@ export const AudioStudioView: React.FC<{ project: AnimeProject; activeEpisode: E
     const data = await res.json();
     const list: VisemeFrame[] = data.visemes ?? [];
     setVisemes(list);
+    setLipMeta({
+      detectedScript: data.detectedScript,
+      mode: data.mode,
+      honestNote: data.honestNote,
+    });
     setActiveVisemeIdx(0);
     list.forEach((frame, idx) => {
       setTimeout(() => setActiveVisemeIdx(idx), frame.timeMs);
@@ -217,7 +231,7 @@ export const AudioStudioView: React.FC<{ project: AnimeProject; activeEpisode: E
       <div className="border-b border-slate-800/80 pb-4">
         <h2 className="text-2xl font-bold text-slate-100">استوديو الموسيقى والمؤثرات + Lip-Sync</h2>
         <p className="text-sm text-slate-400">
-          مؤلف موسيقى ومؤثرات بيئية خالٍ من حقوق الملكية عبر Web Audio API + محرك مزامنة الشفاه اليابانية.
+          مؤلف موسيقى ومؤثرات بيئية عبر Web Audio API + مزامنة شفاه تقديرية مبنية على الفونيمات والحروف العربية واليابانية وليست محاذاة صوتية Acoustic.
         </p>
       </div>
 
@@ -314,7 +328,14 @@ export const AudioStudioView: React.FC<{ project: AnimeProject; activeEpisode: E
         </div>
 
         <div className="rounded-lg border border-slate-800 bg-[#0B101B] p-5 space-y-4">
-          <h3 className="font-semibold text-sky-400">مختبر مزامنة الشفاه اليابانية (Lip-Sync Engine)</h3>
+          <div>
+            <h3 className="font-semibold text-sky-400">
+              مختبر مزامنة الشفاه العربية واليابانية (Phoneme-Estimated Lip-Sync)
+            </h3>
+            <p className="text-[11px] text-slate-400 mt-0.5">
+              مزامنة شفاه تقديرية مبنية على الفونيمات والحروف العربية واليابانية وليست محاذاة صوتية Acoustic.
+            </p>
+          </div>
           <div className="flex flex-wrap items-center gap-4">
             {firstChar && (
               <CharacterSheetSVG
@@ -325,6 +346,22 @@ export const AudioStudioView: React.FC<{ project: AnimeProject; activeEpisode: E
               />
             )}
             <div className="flex-1 space-y-3 min-w-[200px]">
+              <div className="flex flex-wrap gap-2 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setTestText('هذه خريطة مملكة سبأ القديمة في مأرب!')}
+                  className="rounded border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1 text-emerald-300"
+                >
+                  مثال عربي
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTestText('Kore ga inishie no Saba oukoku no chizu ka')}
+                  className="rounded border border-sky-500/40 bg-sky-500/10 px-2.5 py-1 text-sky-300"
+                >
+                  مثال ياباني / Romaji
+                </button>
+              </div>
               <input
                 type="text"
                 value={testText}
@@ -341,7 +378,11 @@ export const AudioStudioView: React.FC<{ project: AnimeProject; activeEpisode: E
               </button>
               <div className="font-mono text-xs text-amber-300">
                 Active Viseme: {currentViseme} ({visemes.length} frames)
+                {lipMeta?.detectedScript ? ` · script=${lipMeta.detectedScript} · ${lipMeta.mode}` : ''}
               </div>
+              {lipMeta?.honestNote && (
+                <div className="text-[11px] text-slate-400">{lipMeta.honestNote}</div>
+              )}
             </div>
           </div>
         </div>
@@ -353,8 +394,9 @@ export const AudioStudioView: React.FC<{ project: AnimeProject; activeEpisode: E
 export const EditingStudioView: React.FC<{
   project: AnimeProject;
   activeEpisode: Episode;
+  adminToken?: string | null;
   onRefreshProject?: (updated: AnimeProject) => void;
-}> = ({ project, activeEpisode, onRefreshProject }) => {
+}> = ({ project, activeEpisode, adminToken, onRefreshProject }) => {
   const [rendering, setRendering] = useState(false);
   const [renderInfo, setRenderInfo] = useState<string | null>(null);
 
@@ -362,11 +404,13 @@ export const EditingStudioView: React.FC<{
     setRendering(true);
     setRenderInfo(null);
     try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (adminToken) headers.Authorization = `Bearer ${adminToken}`;
       const res = await fetch(
         `/api/studio/projects/${project.id}/episodes/${activeEpisode.id}/render-video`,
         {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers,
           body: JSON.stringify({ subtitleLang: 'ar' }),
         },
       );
@@ -470,12 +514,20 @@ export const EditingStudioView: React.FC<{
 export const QualityControlView: React.FC<AudioPostProps> = ({
   project,
   activeEpisode,
+  adminToken,
   onRefreshProject,
 }) => {
   const [continuityIssues, setContinuityIssues] = useState<ContinuityIssue[]>([]);
   const [running, setRunning] = useState(false);
   const [repairingSceneId, setRepairingSceneId] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
+
+  const authHeaders = (json = false): Record<string, string> => {
+    const h: Record<string, string> = {};
+    if (json) h['Content-Type'] = 'application/json';
+    if (adminToken) h.Authorization = `Bearer ${adminToken}`;
+    return h;
+  };
 
   const runFullAudit = async () => {
     setRunning(true);
@@ -484,9 +536,11 @@ export const QualityControlView: React.FC<AudioPostProps> = ({
       const [contRes, qcRes] = await Promise.all([
         fetch(`/api/studio/projects/${project.id}/episodes/${activeEpisode.id}/continuity`, {
           method: 'POST',
+          headers: authHeaders(false),
         }),
         fetch(`/api/studio/projects/${project.id}/episodes/${activeEpisode.id}/qc`, {
           method: 'POST',
+          headers: authHeaders(false),
         }),
       ]);
       const contData = await contRes.json();
@@ -512,7 +566,7 @@ export const QualityControlView: React.FC<AudioPostProps> = ({
         `/api/studio/projects/${project.id}/episodes/${activeEpisode.id}/scenes/${sceneId}/repair`,
         {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: authHeaders(true),
           body: JSON.stringify({
             instruction: 'حل أخطاء الاستمرارية وضبط تعبيرات الوجه وتناسق الحوار واللقطات.',
           }),
@@ -537,7 +591,7 @@ export const QualityControlView: React.FC<AudioPostProps> = ({
         <div>
           <h2 className="text-2xl font-bold text-slate-100">مراقبة الجودة والاستمرارية (Quality Control)</h2>
           <p className="text-sm text-slate-400">
-            فحص 13 معياراً إنتاجياً واكتشاف التناقضات الزمنية والتسرب المعرفي وسلامة ملفات الفيديو والصور وإعادة إنتاج المشاهد المعطوبة انتقائياً.
+            فحص 15 معياراً إنتاجياً واكتشاف التناقضات الزمنية والتسرب المعرفي وتزامن الحوار وسلامة ملفات الفيديو والصور مع اقتراحات الإصلاح.
           </p>
         </div>
 
@@ -574,31 +628,50 @@ export const QualityControlView: React.FC<AudioPostProps> = ({
                   معتمد للنشر والتصدير
                 </span>
               ) : (
-                <span className="inline-flex items-center gap-2 text-amber-400 font-semibold">
+                <span className="inline-flex items-center gap-2 text-rose-400 font-semibold">
                   <AlertTriangle className="w-5 h-5" />
-                  توجد ملاحظات قابلة للإصلاح
+                  {report.criticalFailureCount > 0
+                    ? `يوجد ${report.criticalFailureCount} فشل حرج (يمنع ZIP)`
+                    : `توجد ${report.warningCount} تحذيرات قابلة للتحسين`}
                 </span>
               )}
             </div>
           </div>
 
           <div className="rounded-lg border border-slate-800 bg-[#0B101B] divide-y divide-slate-800/80">
-            {report.checks.map((chk) => (
-              <div key={chk.code} className="p-4 flex items-center justify-between gap-4 text-xs">
-                <div className="space-y-1">
-                  <div className="font-semibold text-slate-100">
-                    <span className="font-mono text-sky-400 ml-2">{chk.code}</span>
-                    {chk.label}
+            {report.checks.map((chk) => {
+              const badgeStatus = chk.status ?? (chk.passed ? 'PASS' : 'WARNING');
+              const badgeClass =
+                badgeStatus === 'PASS'
+                  ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+                  : badgeStatus === 'FAIL'
+                    ? 'border-rose-500/40 bg-rose-500/15 text-rose-300'
+                    : 'border-amber-500/40 bg-amber-500/10 text-amber-300';
+              return (
+                <div key={chk.code} className="p-4 flex flex-wrap items-start justify-between gap-4 text-xs">
+                  <div className="space-y-1 max-w-2xl">
+                    <div className="font-semibold text-slate-100">
+                      <span className="font-mono text-sky-400 ml-2">{chk.code}</span>
+                      {chk.label}
+                    </div>
+                    <div className="text-slate-400">{chk.details}</div>
+                    {chk.suggestions && chk.suggestions.length > 0 && (
+                      <div className="text-sky-300 text-[11px] space-y-0.5 pt-1">
+                        {chk.suggestions.map((sug, sIdx) => (
+                          <div key={sIdx}>↳ اقتراح إصلاح: {sug}</div>
+                        ))}
+                      </div>
+                    )}
                   </div>
-                  <div className="text-slate-400">{chk.details}</div>
+                  <div className="font-mono text-left shrink-0 flex items-center gap-2">
+                    <span className="text-slate-300">{chk.score}%</span>
+                    <span className={`rounded border px-2 py-0.5 font-semibold ${badgeClass}`}>
+                      {badgeStatus}
+                    </span>
+                  </div>
                 </div>
-                <div className="font-mono text-left shrink-0">
-                  <span className={chk.passed ? 'text-emerald-400' : 'text-amber-400'}>
-                    {chk.score}% · {chk.passed ? 'PASS' : 'REVIEW'}
-                  </span>
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
 
           {report.scenesNeedingRepair.length > 0 && (

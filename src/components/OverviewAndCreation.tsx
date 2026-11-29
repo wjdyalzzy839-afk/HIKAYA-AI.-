@@ -168,7 +168,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <p className="mt-1 text-xs text-slate-400">
               {activeEpisode?.qcReport
                 ? `آخر فحص جودة: ${activeEpisode.qcReport.overallScore}%`
-                : '13 فحصاً قياسياً + إصلاح انتقائي للمشاهد + MP4/ZIP/SRT'}
+                : '15 فحصاً قياسياً + بوابة تصدير + MP4/ZIP/SRT'}
             </p>
           </button>
         </div>

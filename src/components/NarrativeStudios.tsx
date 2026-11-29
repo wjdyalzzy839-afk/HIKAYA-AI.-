@@ -1,6 +1,10 @@
 import React, { useState } from 'react';
-import { Plus, Save, Sparkles, Trash2 } from 'lucide-react';
-import type { AnimeProject, CharacterIdentityProfile } from '../studio/types.ts';
+import { BookCheck, Plus, Save, Sparkles, Trash2 } from 'lucide-react';
+import type {
+  AnimeProject,
+  CharacterIdentityProfile,
+  ScriptReviewReport,
+} from '../studio/types.ts';
 import { CharacterSheetSVG } from './CharacterSheetSVG.tsx';
 
 interface NarrativeProps {
@@ -31,6 +35,10 @@ export const StoryStudioView: React.FC<NarrativeProps> = ({
   const [aiResults, setAiResults] = useState<any[] | null>(null);
   const [aiFailoverBanner, setAiFailoverBanner] = useState<string | null>(null);
   const [aiRunning, setAiRunning] = useState(false);
+
+  // Non-destructive AI Script Reviewer
+  const [scriptReview, setScriptReview] = useState<ScriptReviewReport | null>(null);
+  const [reviewingScript, setReviewingScript] = useState(false);
 
   const handleSave = async () => {
     setBusy(true);
@@ -63,6 +71,28 @@ export const StoryStudioView: React.FC<NarrativeProps> = ({
       setStatusMsg(err?.message || 'تعذر توليد الحلقة.');
     } finally {
       setBusy(false);
+    }
+  };
+
+  const runScriptReview = async (includeAiCritique: boolean) => {
+    const firstEp = project.episodes[0];
+    if (!firstEp) return;
+    setReviewingScript(true);
+    try {
+      const res = await fetch(
+        `/api/studio/projects/${project.id}/episodes/${firstEp.id}/script-review`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ includeAiCritique }),
+        },
+      );
+      if (res.ok) {
+        const data = await res.json();
+        setScriptReview(data.review ?? null);
+      }
+    } finally {
+      setReviewingScript(false);
     }
   };
 
@@ -212,6 +242,72 @@ export const StoryStudioView: React.FC<NarrativeProps> = ({
         </div>
       </div>
 
+      {/* Non-destructive AI Script Reviewer */}
+      <div className="rounded-lg border border-slate-800 bg-[#0B101B] p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="font-semibold text-emerald-400 flex items-center gap-2">
+              <BookCheck className="w-4 h-4" />
+              <span>مراجع النص القصصي (AI Script Reviewer — غير تدميري)</span>
+            </h3>
+            <p className="text-xs text-slate-400 mt-0.5">
+              يفحص تسلسل الأحداث، الإيقاع الزمني، وتناسق اللهجات والترجمات دون تعديل القصة تلقائياً.
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              disabled={reviewingScript}
+              onClick={() => void runScriptReview(false)}
+              className="rounded border border-emerald-500/40 bg-emerald-500/10 px-3 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-50"
+            >
+              {reviewingScript ? 'جاري المراجعة...' : 'فحص النص محلياً'}
+            </button>
+            <button
+              type="button"
+              disabled={reviewingScript}
+              onClick={() => void runScriptReview(true)}
+              className="rounded bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
+            >
+              مراجعة مع نقد AI
+            </button>
+          </div>
+        </div>
+
+        {scriptReview && (
+          <div className="rounded border border-slate-800 bg-slate-950 p-4 space-y-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2 font-mono">
+              <span className="text-emerald-400 font-bold">
+                Script Score: {scriptReview.scriptScore}% · {scriptReview.mode}
+              </span>
+              <span className="text-slate-400">{scriptReview.pacingSummary}</span>
+            </div>
+            {scriptReview.strengths.length > 0 && (
+              <div className="text-emerald-200 space-y-0.5">
+                {scriptReview.strengths.map((st, idx) => (
+                  <div key={idx}>• {st}</div>
+                ))}
+              </div>
+            )}
+            {scriptReview.issues.length > 0 && (
+              <div className="space-y-1 text-amber-200">
+                {scriptReview.issues.map((iss, idx) => (
+                  <div key={idx}>
+                    [{iss.severity.toUpperCase()} · {iss.category}] {iss.message} —{' '}
+                    <span className="text-sky-300">{iss.recommendation}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+            {scriptReview.aiCritique && (
+              <div className="rounded border border-sky-500/30 bg-sky-500/10 p-3 text-slate-200 whitespace-pre-wrap">
+                {scriptReview.aiCritique}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
       {/* Unified AI Workbench: Google Gemini + OpenAI ChatGPT */}
       <div className="rounded-lg border border-slate-800 bg-[#0B101B] p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -333,6 +429,9 @@ export const CharacterStudioView: React.FC<{
       japaneseName: 'キャラクター',
       role: 'supporting',
       narrativeAge: '21 سنة',
+      speechDialect: 'العربية الفصحى السردية',
+      introducedInEpisode: 1,
+      introducedInScene: 1,
       appearance: 'ملامح أنمي واضحة وبنية متناسقة',
       face: 'وجه حاد وعينان لامعتان',
       eyeColor: 'أزرق',
@@ -378,7 +477,7 @@ export const CharacterStudioView: React.FC<{
         <div>
           <h2 className="text-2xl font-bold text-slate-100">استوديو الشخصيات (Character Identity Profiles)</h2>
           <p className="text-sm text-slate-400">
-            تثبيت المظهر والملابس والألوان والمعرفة والهوية الصوتية لكل شخصية عبر جميع الحلقات.
+            تثبيت المظهر والملابس والألوان والمعرفة واللهجة وظهور الشخصية عبر جميع الحلقات.
           </p>
         </div>
         <button
@@ -477,6 +576,37 @@ export const CharacterStudioView: React.FC<{
                   className="w-full rounded-md border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100"
                 />
               </div>
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">أسلوب الكلام واللهجة (Speech Dialect)</label>
+                <input
+                  type="text"
+                  value={selected.speechDialect ?? 'العربية الفصحى السردية'}
+                  onChange={(e) => updateChar({ speechDialect: e.target.value })}
+                  className="w-full rounded-md border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">أول ظهور (حلقة)</label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={selected.introducedInEpisode ?? 1}
+                    onChange={(e) => updateChar({ introducedInEpisode: Number(e.target.value) })}
+                    className="w-full rounded-md border border-slate-700 bg-slate-950 px-3 py-2 text-sm font-mono text-slate-100"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">أول ظهور (مشهد)</label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={selected.introducedInScene ?? 1}
+                    onChange={(e) => updateChar({ introducedInScene: Number(e.target.value) })}
+                    className="w-full rounded-md border border-slate-700 bg-slate-950 px-3 py-2 text-sm font-mono text-slate-100"
+                  />
+                </div>
+              </div>
               <div className="md:col-span-2">
                 <label className="block text-xs text-slate-400 mb-1">الزي الثابت (Outfit)</label>
                 <input
@@ -534,6 +664,43 @@ export const CharacterStudioView: React.FC<{
                     })
                   }
                   className="w-full rounded-md border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100"
+                />
+              </div>
+              <div className="md:col-span-2">
+                <label className="block text-xs text-slate-400 mb-1">
+                  العلاقات الدرامية (سطر لكل علاقة بصيغة: معرّف_أو_اسم : العلاقة)
+                </label>
+                <textarea
+                  rows={2}
+                  value={selected.relationships
+                    .map((r) => `${r.targetCharacterId} : ${r.relation}`)
+                    .join('\n')}
+                  onChange={(e) =>
+                    updateChar({
+                      relationships: e.target.value
+                        .split('\n')
+                        .map((line) => line.trim())
+                        .filter(Boolean)
+                        .map((line) => {
+                          const [rawTarget, ...rest] = line.split(':');
+                          const targetKey = (rawTarget || '').trim();
+                          const matchedChar = project.characters.find(
+                            (c) => c.id === targetKey || c.name === targetKey,
+                          );
+                          const existingRel = selected.relationships.find(
+                            (r) => r.targetCharacterId === targetKey,
+                          );
+                          return {
+                            targetCharacterId: matchedChar?.id || targetKey,
+                            targetName: matchedChar?.name || existingRel?.targetName || targetKey,
+                            relation: rest.join(':').trim() || 'حليف',
+                            trustLevel: existingRel?.trustLevel ?? 75,
+                            notes: existingRel?.notes ?? '',
+                          };
+                        }),
+                    })
+                  }
+                  className="w-full rounded-md border border-slate-700 bg-slate-950 px-3 py-2 text-xs font-mono text-slate-100"
                 />
               </div>
             </div>

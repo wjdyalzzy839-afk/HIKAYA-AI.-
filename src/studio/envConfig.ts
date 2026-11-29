@@ -79,7 +79,7 @@ export function getEnvConfig() {
   const vaultKeyEnv = process.env.HIKAYA_VAULT_KEY?.trim() || '';
   const legacySessionSecret = process.env.APP_SESSION_SECRET?.trim() || '';
   const appSessionSecret = vaultKeyEnv || legacySessionSecret || RUNTIME_SESSION_SECRET;
-  const vaultKeyPersistent = vaultKeyEnv.length >= 16;
+  const vaultKeyPersistent = vaultKeyEnv.length >= 32;
   const internalSecretSource: 'env' | 'ephemeral_memory' =
     vaultKeyEnv || legacySessionSecret ? 'env' : 'ephemeral_memory';
 

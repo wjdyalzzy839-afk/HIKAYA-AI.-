@@ -310,7 +310,7 @@ export class ProviderVaultManager {
     const { vaultKeyPersistent } = getEnvConfig();
     if (!vaultKeyPersistent && options?.requirePersistent) {
       throw new Error(
-        'ممنوع تشفير وتخزين المفاتيح بشكل دائم بمفتاح جلسة مؤقت؛ اضبط HIKAYA_VAULT_KEY بطول 16 حرفاً على الأقل أولاً.',
+        'ممنوع تشفير وتخزين المفاتيح بشكل دائم بمفتاح جلسة مؤقت؛ اضبط HIKAYA_VAULT_KEY بطول 32 حرفاً على الأقل أولاً.',
       );
     }
 
